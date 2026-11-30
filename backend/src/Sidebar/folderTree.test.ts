@@ -67,3 +67,13 @@ describe("folder tree", () => {
     expect(storedFolderTree({ folders: "kaputt" }, 1)).toEqual({ version: 1, folders: [], placements: {} });
   });
 });
+
+describe("folder tree input hardening", () => {
+  it("rejects unusual element keys instead of writing them into an object", () => {
+    expect(parseFolderTree({ folders: [folder("f", "components", "F")], placements: { "components:__proto__ x": "f" } }, null))
+      .toEqual({ error: "Ungültige Zuordnung eines Elements." });
+    const parsed = parseFolderTree(JSON.parse('{"folders":[{"id":"f","section":"components","name":"F","parentId":null}],"placements":{"__proto__":"f"}}'), null);
+    expect(parsed).toEqual({ error: "Ungültige Zuordnung eines Elements." });
+    expect(({} as Record<string, unknown>).f).toBeUndefined();
+  });
+});

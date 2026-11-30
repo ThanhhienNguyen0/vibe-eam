@@ -101,19 +101,20 @@ export function parseFolderTree(body: unknown, existing: ExistingItems | null): 
   if (rawPlacements !== undefined && (!rawPlacements || typeof rawPlacements !== "object" || Array.isArray(rawPlacements))) {
     return { error: "„placements“ muss ein Objekt sein." };
   }
-  const placements: Record<string, string> = {};
+  // Map statt Zuweisung in ein Objekt: Schlüssel aus der Anfrage können so nie in den Prototyp schreiben.
+  const placements = new Map<string, string>();
   for (const [key, folderId] of Object.entries((rawPlacements ?? {}) as Record<string, unknown>)) {
     const separator = key.indexOf(":");
     const section = key.slice(0, separator);
     const itemId = key.slice(separator + 1);
-    if (separator < 1 || !isSection(section) || !itemId) return { error: "Ungültige Zuordnung eines Elements." };
+    if (separator < 1 || !isSection(section) || !ID_PATTERN.test(itemId)) return { error: "Ungültige Zuordnung eines Elements." };
     if (typeof folderId !== "string") return { error: "Ungültige Zuordnung eines Elements." };
     const folder = byId.get(folderId);
     if (!folder) return { error: "Ein Element ist einem Ordner zugeordnet, den es nicht gibt." };
     if (folder.section !== section) return { error: `Ein Element kann nicht im Ordner „${folder.name}“ eines anderen Bereichs liegen.` };
     if (existing && !existing[section].has(itemId)) continue;
-    placements[key] = folderId;
+    placements.set(placementKey(section, itemId), folderId);
   }
 
-  return { tree: { folders, placements } };
+  return { tree: { folders, placements: Object.fromEntries(placements) } };
 }
