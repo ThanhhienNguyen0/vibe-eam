@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import type { FolderTree } from "./folderTree.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
@@ -1492,6 +1493,14 @@ export async function updateDiagram(id: string, patch: Partial<Diagram>, expecte
   if (idx === -1) return null;
   const value = { ...state.diagrams[idx], ...patch, id, version: state.diagrams[idx].version };
   return databaseSidebarRepository().updateDiagram(requireCompanyId(), value, expectedVersion, authenticatedAuditActor());
+}
+
+export async function readFolderTree(): Promise<FolderTree> {
+  return databaseSidebarRepository().readFolderTree(requireCompanyId());
+}
+
+export async function updateFolderTree(tree: Omit<FolderTree, "version">, expectedVersion: number): Promise<FolderTree> {
+  return databaseSidebarRepository().updateFolderTree(requireCompanyId(), tree, expectedVersion, authenticatedAuditActor());
 }
 
 export async function addCatalog(catalog: Catalog): Promise<Catalog> {

@@ -24,6 +24,10 @@ model Company {
   catalogsInitialized Boolean              @default(false)
   /// Monotonic runtime revision for whole-company previews/imports. Not a model-format version.
   dataRevision        Int                  @default(0)
+  /// Folders of the navigation tree (components, diagrams, catalogs) and which element lies in which folder.
+  folderTree          Json?
+  /// Optimistic lock for `folderTree`; every change (and every undo) needs the current version.
+  folderTreeVersion   Int                  @default(1)
 }
 
 enum Role {

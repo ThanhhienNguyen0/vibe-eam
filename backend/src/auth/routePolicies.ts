@@ -25,6 +25,7 @@ export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("POST", "/api/sidebar/diagrams/:id/components", "architecture:write"),
   route("POST", "/api/sidebar/diagrams/:id/connections", "architecture:write"),
   route("GET", "/api/sidebar/diagrams/:id", "read"), route("GET", "/api/sidebar/diagrams/:id/validate", "read"),
+  route("GET", "/api/sidebar/folders", "read"), route("PUT", "/api/sidebar/folders", "architecture:write"),
   route("GET", "/api/sidebar/export", "read"), route("GET", "/api/sidebar/import/template", "read"),
   route("POST", "/api/sidebar/import/preview", "architecture:write"), route("POST", "/api/sidebar/import/commit", "architecture:write"),
   route("GET", "/api/sidebar/audit-log", "audit:read"),

@@ -17,6 +17,7 @@ import { useSecondConfirmation } from "./useSecondConfirmation";
 import { SaveButton, SaveTargetContext } from "./SaveButton";
 import { announceSaved, feedbackTarget } from "../savedFeedback";
 import { usePendingEdit } from "../unsavedChanges";
+import { componentUndoEntry, connectionUndoEntry, modelUndo } from "../modelUndo";
 import type {
   ComponentInstance,
   ComponentShape,
@@ -363,6 +364,8 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             if (!result.applied) return;
             onStateChange({ ...sidebarState, components: components.map((c) => (c.id === comp.id ? result.value : c)) });
             announceSaved(feedbackTarget("component", comp.id));
+            // #116: gespeicherte Änderung lässt sich im Diagramm rückgängig machen.
+            modelUndo.push(componentUndoEntry(comp, result.value));
           }}
           onUseExisting={async (existingId) => {
             // Only offered while the new element is still unused, so nothing but the element itself is removed.
@@ -373,6 +376,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             );
             if (!result.applied) return;
             onStateChange(removeComponentFromState(sidebarState, comp.id));
+            modelUndo.clear();
             onSelect({ kind: "component", id: existingId });
           }}
         />
@@ -432,6 +436,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             if (!result.applied) return;
             onStateChange({ ...sidebarState, connections: connections.map((c) => (c.id === conn.id ? result.value : c)) });
             announceSaved(feedbackTarget("connection", conn.id));
+            modelUndo.push(connectionUndoEntry(conn, result.value, `Änderung an der Verbindung ${src?.name ?? "?"} → ${tgt?.name ?? "?"}`));
           }}
         />
       </DetailWrapper>

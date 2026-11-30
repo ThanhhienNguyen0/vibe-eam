@@ -1,6 +1,6 @@
 import ResizablePanel from "./ResizablePanel";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, X } from "lucide-react";
+import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
 import {
   absoluteLink,
   buildDeepLinkPath,
@@ -28,6 +28,9 @@ import AuditLogView from "./AuditLogView";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
 import { useUnsavedGuard } from "./unsavedChanges";
+import { modelUndo, useNextUndo } from "./modelUndo";
+import { isUndoShortcut, undoMessage, UNDO_SHORTCUT } from "./undoStack";
+import { isTextEntryTarget } from "./diagramSelection";
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -129,6 +132,41 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
   useWarnBeforeLeavingUnsaved(saveStatus);
 
   const activeDiagram = sidebarState.diagrams.find((d) => d.id === activeDiagramId) ?? null;
+  // #116: Schritte im Diagramm gehören zum offenen Diagramm – beim Wechseln oder Schließen werden sie verworfen.
+  // Ordner und Element-Änderungen bleiben rückgängig machbar.
+  useEffect(() => {
+    modelUndo.forgetMatching((target) => target.startsWith("diagram:"));
+  }, [activeDiagramId]);
+  useEffect(() => () => modelUndo.clear(), []);
+
+  /* ── #116: Rückgängig (Diagramm, Detail-Panel und Ordner im Navigationsbaum) ── */
+  const nextUndo = useNextUndo();
+  const [undoNotice, setUndoNotice] = useState<{ text: string; tone: "default" | "danger"; key: number } | null>(null);
+  const runUndo = useCallback(async () => {
+    if (!canWrite) return;
+    const outcome = await modelUndo.undo((update) => setSidebarState(update));
+    // Ein Konflikt ist gewollt abgefangen (nichts wird überschrieben) und wird hier erklärt –
+    // die allgemeine „Speichern fehlgeschlagen … überschreiben“-Meldung würde in die Irre führen.
+    if (outcome.status === "conflict") saveTracker.dismiss();
+    const message = undoMessage(outcome);
+    if (message) setUndoNotice({ ...message, key: Date.now() });
+  }, [canWrite]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isUndoShortcut(event) || event.defaultPrevented) return;
+      // In Textfeldern gilt das Rückgängig des Browsers; in Dialogen passiert nichts.
+      if (isTextEntryTarget(event.target) || document.querySelector('[role="alertdialog"], [role="dialog"]')) return;
+      event.preventDefault();
+      if (!event.repeat) void runUndo();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [runUndo]);
+  useEffect(() => {
+    if (!undoNotice) return;
+    const timer = window.setTimeout(() => setUndoNotice(null), undoNotice.tone === "danger" ? 9000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [undoNotice]);
   const activeCatalog = sidebarState.catalogs.find((c) => c.id === activeCatalogId) ?? null;
 
   /* ── REQ-12: Deep Links ──────────────────────────────────────────────────── */
@@ -375,6 +413,19 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
           </nav>
         )}
         <div className="account-menu">
+          {canWrite && (
+            // #116: global – macht den letzten Schritt rückgängig, egal ob im Diagramm, im Detail-Panel oder in den Ordnern.
+            <button
+              type="button"
+              className="global-undo-btn"
+              onClick={() => void runUndo()}
+              disabled={!nextUndo}
+              title={nextUndo ? `Rückgängig: ${nextUndo.label} (${UNDO_SHORTCUT})` : "Nichts rückgängig zu machen"}
+              aria-label={nextUndo ? `Rückgängig: ${nextUndo.label}` : "Rückgängig – nichts rückgängig zu machen"}
+            >
+              <Undo2 size={16} aria-hidden="true" /> Rückgängig
+            </button>
+          )}
           <span className="account-identity"><strong>{user.name ?? user.email}</strong><small>{user.companyName}</small></span>
           <details className="account-role-info">
             <summary>{ROLE_LABELS[user.role]}</summary>
@@ -517,6 +568,13 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         )}
       </div>
       <SaveFailureBanner status={saveStatus} onDiscarded={reloadStoredState} />
+      {undoNotice && (
+        <div key={undoNotice.key} className={`undo-toast${undoNotice.tone === "danger" ? " undo-toast--danger" : ""}`} role="status">
+          {undoNotice.tone === "danger" ? <AlertTriangle size={16} aria-hidden="true" /> : <Undo2 size={16} aria-hidden="true" />}
+          <span>{undoNotice.text}</span>
+          <button type="button" className="sb-close-btn" onClick={() => setUndoNotice(null)} aria-label="Meldung schließen"><X size={14} /></button>
+        </div>
+      )}
     </div>
   );
 }

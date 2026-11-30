@@ -58,6 +58,8 @@ import {
 } from "./diagramSelection";
 import { isRectVisible, paletteAfterResize } from "./viewportFit";
 import { explainValidation, type ExplainedIssue } from "./validationExplain";
+import { diagramUndoEntry, modelUndo } from "./modelUndo";
+
 import { edgeSides, type Side } from "./edgeRouting";
 import { GRID_SIZE as GRID_BG, changedNodeLayout, fallbackPosition, findFreePosition, shapeDefaultSize, snapPoint, type Rect } from "./diagramLayout";
 import { sidebarApi } from "./Sidebar/sidebarApi";
@@ -944,6 +946,14 @@ function CreateComponentDialog({
 
 /* ── Editor ─────────────────────────────────────────────────────────────────── */
 
+
+/** #116: Beschriftung eines Entfernen-Schritts für „Rückgängig: …“. */
+function removalUndoLabel(nodeCount: number, edgeCount: number): string {
+  const total = nodeCount + edgeCount;
+  if (total === 1) return nodeCount === 1 ? "Komponente aus dem Diagramm entfernt" : "Verbindung aus dem Diagramm entfernt";
+  return `${total} Elemente aus dem Diagramm entfernt`;
+}
+
 /** #130: Fehler bzw. Warnungen einer Prüfung – Symbol, Klartext-Label, was zu tun ist und die betroffenen Elemente. */
 function ValidationIssueList({ heading, issues, canFocus, onFocus }: {
   heading: string;
@@ -1038,6 +1048,10 @@ function DiagramEditorInner({
   // Knotengröße nach Skalieren persistieren (inkl. Position, falls oben/links gezogen wurde)
   const diagramRef = useRef(diagram);
   diagramRef.current = diagram;
+  const componentsRef = useRef(components);
+  componentsRef.current = components;
+  const diagramsRef = useRef(diagrams);
+  diagramsRef.current = diagrams;
   const hoverLeaveTimer = useRef<number>();
   const snapRef = useRef(true);
   const activeNodeIdRef = useRef<string | null>(null);
@@ -1063,6 +1077,10 @@ function DiagramEditorInner({
       const updated = await updateDiagramWithConflict(current, { positions: updatedPositions });
       if (!updated) return;
       onDiagramChange(updated);
+      // #116
+      const name = componentsRef.current.find((item) => item.id === nodeId)?.name ?? "Komponente";
+      const resized = Math.round(start.width) !== Math.round(end.width) || Math.round(start.height) !== Math.round(end.height);
+      modelUndo.push(diagramUndoEntry(resized ? `Größe von „${name}“ geändert` : `„${name}“ verschoben`, current, updated));
     },
     [canWrite, onDiagramChange, updateDiagramWithConflict]
   );
@@ -1299,6 +1317,14 @@ function DiagramEditorInner({
         const wasInDiagram = diagram.connectionIds.includes(result.connection.id);
         if (result.created) onConnectionCreated(result.connection);
         onDiagramChange(result.diagram);
+        // #116: neue Verbindung wieder entfernen (aus dem Repository nur, wenn sie sonst nirgends verwendet wird).
+        if (!wasInDiagram) {
+          const createdConnection = result.created ? result.connection : undefined;
+          modelUndo.push(diagramUndoEntry(`Verbindung ${srcComp.name} → ${tgtComp.name}`, diagram, result.diagram, {
+            connection: createdConnection,
+            usedElsewhere: () => !!createdConnection && diagramsRef.current.some((item) => item.id !== diagram.id && item.connectionIds.includes(createdConnection.id))
+          }));
+        }
         setError("");
         const label = `„${connType.name}“ von ${srcComp.name} zu ${tgtComp.name}`;
         setNotice({
@@ -1371,6 +1397,8 @@ function DiagramEditorInner({
       ));
       if (!result?.applied) return;
       onComponentDeleted(nodeId);
+      // #116: endgültiges Löschen ist nicht umkehrbar und verändert andere Diagramme – ältere Schritte nicht mehr anbieten.
+      modelUndo.clear();
       setError("");
       setNotice({ text: `„${component.name}“ endgültig aus dem Repository gelöscht (auch aus allen anderen Diagrammen entfernt).`, tone: "danger" });
     } catch (err) {
@@ -1397,6 +1425,7 @@ function DiagramEditorInner({
       });
       if (!updated) return;
       onDiagramChange(updated);
+      modelUndo.push(diagramUndoEntry(removalUndoLabel(nodeIds.length, 0), diagram, updated));
       setError("");
       setNotice({ text: nodeIds.length === 1 ? "Aus dem Diagramm entfernt (bleibt im Modell erhalten)." : `${nodeIds.length} Elemente aus dem Diagramm entfernt (bleiben im Modell erhalten).` });
     } catch (err) {
@@ -1428,6 +1457,7 @@ function DiagramEditorInner({
       const updated = await updateDiagramWithConflict(current, { componentIds, connectionIds, positions });
       if (!updated) return;
       onDiagramChange(updated);
+      modelUndo.push(diagramUndoEntry(removalUndoLabel(target.nodeIds.length, target.edgeIds.length), current, updated));
       setSelection(EMPTY_SELECTION);
       setError("");
       setNotice({ text: removalNotice(target.nodeIds.length, target.edgeIds.length) });
@@ -1439,6 +1469,7 @@ function DiagramEditorInner({
   }
   const removeSelectionRef = useRef(removeSelectionFromDiagram);
   removeSelectionRef.current = removeSelectionFromDiagram;
+
 
   // Tastatur: nur wenn der Fokus auf der Diagrammfläche liegt (nicht in Sidebar, Panel, Feldern oder Dialogen).
   const editorDialogOpen = !!pendingAdd || !!pendingCreate || exportOpen;
@@ -1552,6 +1583,11 @@ function DiagramEditorInner({
       if (!result?.applied) return;
       onComponentCreated(result.value.component);
       onDiagramChange(result.value.diagram);
+      const created = result.value.component;
+      modelUndo.push(diagramUndoEntry(`Komponente „${name}“ angelegt`, diagram, result.value.diagram, {
+        component: created,
+        usedElsewhere: () => diagramsRef.current.some((item) => item.id !== diagram.id && item.componentIds.includes(created.id))
+      }));
       setPendingCreate(null);
       setError("");
       setNotice({ text: `Komponente „${name}“ angelegt und im Diagramm platziert.` });
@@ -1640,6 +1676,7 @@ function DiagramEditorInner({
     });
     if (!updated) return;
     onDiagramChange(updated);
+    modelUndo.push(diagramUndoEntry(`„${components.find((item) => item.id === compId)?.name ?? "Komponente"}“ hinzugefügt`, diagram, updated));
     setError("");
     setNotice({ text: `${components.find((item) => item.id === compId)?.name ?? "Komponente"} zum Diagramm hinzugefügt.` });
   }

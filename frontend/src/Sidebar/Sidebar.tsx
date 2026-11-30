@@ -40,6 +40,10 @@ import {
 import CreateElementDialog, { type CreateConfirmations } from "./CreateElementDialog";
 import { elementNameError, placeholderQuestion, placeholderWarning } from "./nameRules";
 import { useSecondConfirmation } from "./useSecondConfirmation";
+import { folderUndoEntry, modelUndo } from "../modelUndo";
+import { UNDO_SHORTCUT } from "../undoStack";
+import FolderTreeView, { DraggableTreeItem } from "./FolderTreeView";
+import { EMPTY_FOLDER_TREE, type FolderContent } from "./folderOps";
 
 /** Only the flags that are set, so ordinary requests stay unchanged. */
 function confirmationFlags({ acknowledgeDuplicate, acknowledgePlaceholder }: CreateConfirmations) {
@@ -620,6 +624,28 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
     announceInSidebar(feedbackTarget("connectionRule", id), `Connection Rule „${name}“ endgültig gelöscht.`, "danger");
   }
 
+  /* ── Eigene Ordner (Komponenten, Diagramme, Kataloge) ─────────────────── */
+  const folderTree = sidebarState.folderTree ?? EMPTY_FOLDER_TREE;
+  async function changeFolders(next: FolderContent, label: string): Promise<boolean> {
+    if (!canWrite) return false;
+    const before = folderTree;
+    try {
+      const result = await runOptimisticMutation(
+        before.version,
+        (version) => sidebarApi.updateFolderTree(next, version),
+        async () => onStateChange(await sidebarApi.getAll())
+      );
+      if (!result.applied) return false;
+      onStateChange({ ...sidebarState, folderTree: result.value });
+      modelUndo.push(folderUndoEntry(label, before, result.value));
+      announceInSidebar("folders", `${label}. ${UNDO_SHORTCUT} macht es rückgängig.`);
+      return true;
+    } catch (error) {
+      announceInSidebar("folders", error instanceof Error ? error.message : "Ordner konnten nicht gespeichert werden.", "danger");
+      return false;
+    }
+  }
+
   async function deleteComponent(id: string) {
     const component = components.find((c) => c.id === id);
     if (!component) return;
@@ -630,6 +656,8 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
       async () => onStateChange(await sidebarApi.getAll())
     );
     if (!result.applied) return;
+    // #116: endgültiges Löschen ist nicht umkehrbar – ältere Rückgängig-Schritte nicht mehr anbieten.
+    modelUndo.clear();
     onStateChange(removeComponentFromState(sidebarState, id));
     announceInSidebar(feedbackTarget("component", id), `Komponente „${component.name}“ endgültig aus dem Repository gelöscht.`, "danger");
   }
@@ -645,6 +673,8 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
       async () => onStateChange(await sidebarApi.getAll())
     );
     if (!result.applied) return;
+    // #116: endgültiges Löschen ist nicht umkehrbar – ältere Rückgängig-Schritte nicht mehr anbieten.
+    modelUndo.clear();
     onStateChange(removeConnectionFromState(sidebarState, id));
     announceInSidebar(feedbackTarget("connection", id), `Verbindung „${label}“ endgültig aus dem Repository gelöscht.`, "danger");
   }
@@ -659,6 +689,8 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
       async () => onStateChange(await sidebarApi.getAll())
     );
     if (!result.applied) return;
+    // #116: endgültiges Löschen ist nicht umkehrbar – ältere Rückgängig-Schritte nicht mehr anbieten.
+    modelUndo.clear();
     onStateChange({ ...sidebarState, diagrams: diagrams.filter((d) => d.id !== id) });
     announceInSidebar(feedbackTarget("diagram", id), `Diagramm „${diagram.name}“ endgültig gelöscht. Seine Elemente bleiben im Repository.`, "danger");
   }
@@ -1027,13 +1059,12 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
           const groups = componentTypes
             .filter((ct) => usedTypeIds.includes(ct.id))
             .map((ct) => ({ type: ct, items: visibleComponents.filter((c) => c.componentTypeId === ct.id) }));
-          const ungrouped = visibleComponents.filter((c) => !componentTypes.find((t) => t.id === c.componentTypeId));
 
           const renderComponentRow = (comp: (typeof components)[number]) => {
             const compType = componentTypes.find((t) => t.id === comp.componentTypeId);
             return (
+            <DraggableTreeItem key={comp.id} id={comp.id}>
             <Row
-              key={comp.id}
               label={comp.name}
               color={compType?.color}
               icon={compType ? <ComponentTypeIcon icon={compType.icon} typeName={compType.name} shape={compType.shape} size={14} /> : undefined}
@@ -1062,12 +1093,20 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               onRenameSubmit={(name, acknowledgePlaceholder) => renameItem("component", comp.id, name, acknowledgePlaceholder)}
               onRenameCancel={() => setRenaming(null)}
             />
+            </DraggableTreeItem>
             );
           };
 
-          return (
+          // Ohne Ordner wie bisher nach Typ gruppiert.
+          const groupedRows = (list: typeof components) => {
+            const listTypeIds = new Set(list.map((c) => c.componentTypeId));
+            const listGroups = groups
+              .filter(({ type }) => listTypeIds.has(type.id))
+              .map(({ type }) => ({ type, items: list.filter((c) => c.componentTypeId === type.id) }));
+            const listUngrouped = list.filter((c) => !componentTypes.find((t) => t.id === c.componentTypeId));
+            return (
             <>
-              {groups.map(({ type, items }) => (
+              {listGroups.map(({ type, items }) => (
                 <div key={type.id} className="sb-type-group">
                   <div
                     className="sb-type-group-header"
@@ -1090,7 +1129,28 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                   )}
                 </div>
               ))}
-              {ungrouped.map(renderComponentRow)}
+              {listUngrouped.map(renderComponentRow)}
+            </>
+            );
+          };
+
+          return (
+            <>
+              {searching ? groupedRows(visibleComponents) : (
+                <FolderTreeView
+                  section="components"
+                  tree={folderTree}
+                  itemIds={visibleComponents.map((c) => c.id)}
+                  itemLabel={(id) => components.find((c) => c.id === id)?.name ?? "Komponente"}
+                  renderItem={(id) => {
+                    const comp = components.find((c) => c.id === id);
+                    return comp ? renderComponentRow(comp) : null;
+                  }}
+                  renderUnplaced={(ids) => groupedRows(visibleComponents.filter((c) => ids.includes(c.id)))}
+                  canWrite={canWrite}
+                  onChange={changeFolders}
+                />
+              )}
               {components.length === 0 && (
                 <EmptyHint
                   text={componentTypes.length === 0 ? "Lege zuerst einen Komponenten-Typ an." : "Noch keine Komponenten."}
@@ -1150,9 +1210,10 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         active={isActive({ kind: "diagrams" })}
         count={diagrams.length}
       >
-        {visibleDiagrams.map((d) => (
+        {(() => {
+          const renderDiagramRow = (d: (typeof diagrams)[number]) => (
+            <DraggableTreeItem key={d.id} id={d.id}>
           <Row
-            key={d.id}
             label={d.name}
             active={isActive({ kind: "diagram", id: d.id })}
             onClick={() => onSelect({ kind: "diagram", id: d.id })}
@@ -1168,7 +1229,24 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             onRenameSubmit={(name, acknowledgePlaceholder) => renameItem("diagram", d.id, name, acknowledgePlaceholder)}
             onRenameCancel={() => setRenaming(null)}
           />
-        ))}
+            </DraggableTreeItem>
+          );
+          return searching ? visibleDiagrams.map(renderDiagramRow) : (
+            <FolderTreeView
+              section="diagrams"
+              tree={folderTree}
+              itemIds={visibleDiagrams.map((d) => d.id)}
+              itemLabel={(id) => diagrams.find((d) => d.id === id)?.name ?? "Diagramm"}
+              renderItem={(id) => {
+                const d = diagrams.find((item) => item.id === id);
+                return d ? renderDiagramRow(d) : null;
+              }}
+              renderUnplaced={(ids) => visibleDiagrams.filter((d) => ids.includes(d.id)).map(renderDiagramRow)}
+              canWrite={canWrite}
+              onChange={changeFolders}
+            />
+          );
+        })()}
         {diagrams.length === 0 && (
           <EmptyHint text="Noch keine Diagramme." actionLabel="Diagramm anlegen" onAction={canWrite ? addDiagram : undefined} />
         )}
@@ -1185,9 +1263,10 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         active={isActive({ kind: "catalogs" })}
         count={catalogs.length}
       >
-        {visibleCatalogs.map((c) => (
+        {(() => {
+          const renderCatalogRow = (c: (typeof catalogs)[number]) => (
+            <DraggableTreeItem key={c.id} id={c.id}>
           <Row
-            key={c.id}
             label={c.name}
             active={isActive({ kind: "catalog", id: c.id }) || activeCatalogId === c.id}
             onClick={() => onSelect({ kind: "catalog", id: c.id })}
@@ -1201,7 +1280,24 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             onRenameSubmit={(name) => renameItem("catalog", c.id, name)}
             onRenameCancel={() => setRenaming(null)}
           />
-        ))}
+            </DraggableTreeItem>
+          );
+          return searching ? visibleCatalogs.map(renderCatalogRow) : (
+            <FolderTreeView
+              section="catalogs"
+              tree={folderTree}
+              itemIds={visibleCatalogs.map((c) => c.id)}
+              itemLabel={(id) => catalogs.find((c) => c.id === id)?.name ?? "Katalog"}
+              renderItem={(id) => {
+                const c = catalogs.find((item) => item.id === id);
+                return c ? renderCatalogRow(c) : null;
+              }}
+              renderUnplaced={(ids) => visibleCatalogs.filter((c) => ids.includes(c.id)).map(renderCatalogRow)}
+              canWrite={canWrite}
+              onChange={changeFolders}
+            />
+          );
+        })()}
         {catalogs.length === 0 && (
           <EmptyHint text="Noch keine Kataloge." actionLabel="Katalog anlegen" onAction={canWrite ? addCatalog : undefined} />
         )}
