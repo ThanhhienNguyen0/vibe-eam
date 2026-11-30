@@ -16,6 +16,7 @@ import { elementNameError, isPlaceholderName, placeholderQuestion, placeholderWa
 import { useSecondConfirmation } from "./useSecondConfirmation";
 import { SaveButton, SaveTargetContext } from "./SaveButton";
 import { announceSaved, feedbackTarget } from "../savedFeedback";
+import { usePendingEdit } from "../unsavedChanges";
 import type {
   ComponentInstance,
   ComponentShape,
@@ -670,6 +671,19 @@ function ComponentTypeEditor({
     set("allowedInViewpointIds", list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Typ „${ct.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft, duplicates.length > 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -799,6 +813,19 @@ function ConnectionTypeEditor({
     set(key, safeList.includes(id) ? safeList.filter((x) => x !== id) : [...safeList, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Verbindungstyp „${ct.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft, duplicates.length > 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -905,6 +932,19 @@ function ConnectionRuleEditor({
     set("viewpointIds", list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: "dieser Connection Rule",
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Source Component Type
@@ -984,6 +1024,19 @@ function ViewpointEditor({
     set(key, list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Viewpoint „${viewpoint.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -1282,20 +1335,29 @@ function ComponentEditor({
     setDraft((prev) => ({ ...prev, [key]: val }));
   }
 
-  async function save() {
-    if (nameError || conflicts.length > 0) return;
-    if (!placeholderStep.confirm()) return;
+  async function save(): Promise<boolean> {
+    if (nameError || conflicts.length > 0) return false;
+    if (!placeholderStep.confirm()) return false;
     setSaveError("");
     try {
       await onSave(draft, duplicates.length > 0, placeholderHint !== null);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
   const selectedType = componentTypes.find((t) => t.id === draft.componentTypeId);
   const typeKeys = selectedType?.customPropertyKeys ?? [];
 
+  // #110: ungespeicherte Eingaben beim Auswahlwechsel nicht stillschweigend verlieren.
+  usePendingEdit(dirty ? {
+    label: `„${comp.name}“`,
+    canSave: !nameError && conflicts.length === 0,
+    blockedReason: nameError || (conflicts.length > 0 ? "Der neue Typ passt nicht zu bestehenden Verbindungen." : undefined),
+    save
+  } : null);
   return (
     <div className="sb-form">
       <label>Name
@@ -1431,15 +1493,19 @@ function ConnectionEditor({
     setDraft((prev) => ({ ...prev, [key]: val }));
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     setSaveError("");
     try {
       await onSave(draft);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
+  // #110
+  usePendingEdit(dirty ? { label: `der Verbindung „${conn.name || `${components.find((c) => c.id === conn.sourceComponentId)?.name ?? "?"} → ${components.find((c) => c.id === conn.targetComponentId)?.name ?? "?"}`}“`, canSave: true, save } : null);
   return (
     <div className="sb-form">
       <label>Name (optional)<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -1519,17 +1585,21 @@ function DiagramMetaEditor({
   const placeholderHint = placeholderWarning(draft.name, diagram.name);
   const placeholderStep = useSecondConfirmation(placeholderHint, draft.name);
 
-  async function save() {
-    if (nameError) return;
-    if (!placeholderStep.confirm()) return;
+  async function save(): Promise<boolean> {
+    if (nameError) return false;
+    if (!placeholderStep.confirm()) return false;
     setSaveError("");
     try {
       await onSave(draft, placeholderHint !== null);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
+  // #110
+  usePendingEdit(dirty ? { label: `dem Diagramm „${diagram.name}“`, canSave: !nameError, blockedReason: nameError || undefined, save } : null);
   return (
     <div className="sb-form">
       <label>Name

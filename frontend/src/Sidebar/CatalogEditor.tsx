@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { usePendingEdit } from "../unsavedChanges";
 import { ELEMENT_COLUMNS, RELATION_COLUMNS, availablePropertyKeys } from "../../../backend/src/catalog/catalogModel";
 import type { Catalog, SidebarState } from "./sidebarTypes";
 import { SaveButton } from "./SaveButton";
@@ -46,18 +47,28 @@ export default function CatalogEditor({ catalog, sidebarState, canWrite, onSave,
   const concreteTypes = sidebarState.componentTypes.filter((type) => !type.isAbstract);
   const propertyKeys = availablePropertyKeys(draft, sidebarState);
 
-  async function save() {
+  async function save(): Promise<boolean> {
     setSaving(true);
     setSaveError("");
     try {
       // Property selections that no longer belong to the chosen types are dropped.
       await onSave({ ...draft, propertyKeys: draft.propertyKeys.filter((key) => propertyKeys.includes(key)) });
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     } finally {
       setSaving(false);
     }
   }
+
+  // #110: ungespeicherte Katalog-Einstellungen beim Auswahlwechsel nicht stillschweigend verlieren.
+  usePendingEdit(canWrite && dirty ? {
+    label: `dem Katalog „${catalog.name}“`,
+    canSave: !!draft.name.trim(),
+    blockedReason: draft.name.trim() ? undefined : "Der Name fehlt.",
+    save
+  } : null);
 
   return (
     <div className="sb-form">

@@ -27,6 +27,7 @@ import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
+import { useUnsavedGuard } from "./unsavedChanges";
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -94,6 +95,31 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
     catalogs: []
   });
   const [sidebarSelection, setSidebarSelection] = useState<SidebarSelection | null>(null);
+  const selectionRef = useRef(sidebarSelection);
+  selectionRef.current = sidebarSelection;
+  /** #110: zählt hoch, wenn ein Auswahlwechsel abgebrochen wurde – der Editor zeigt dann wieder das Panel-Element. */
+  const [selectionResync, setSelectionResync] = useState(0);
+  const guardUnsaved = useUnsavedGuard();
+  /**
+   * #110: Auswahl wechseln, aber ungespeicherte Eingaben im Detail-Panel nicht stillschweigend verwerfen.
+   * `alongside` (z. B. Diagramm öffnen) läuft nur mit, wenn der Wechsel tatsächlich stattfindet.
+   */
+  const changeSelection = useCallback((next: SidebarSelection | null, alongside?: () => void) => {
+    const current = selectionRef.current;
+    const same = current === next || (!!current && !!next && current.kind === next.kind &&
+      ("id" in current ? current.id : null) === ("id" in next ? next.id : null));
+    const apply = () => {
+      alongside?.();
+      setSidebarSelection(next);
+    };
+    if (same) {
+      apply();
+      return;
+    }
+    void guardUnsaved(apply).then((changed) => {
+      if (!changed) setSelectionResync((count) => count + 1);
+    });
+  }, [guardUnsaved]);
   const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
   const [activeCatalogId, setActiveCatalogId] = useState<string | null>(null);
   const [workspaceView, setWorkspaceView] = useState<"diagrams" | "catalogs" | "metamodel" | "users" | "audit">("diagrams");
@@ -227,22 +253,27 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
   }
 
   function openCatalog(id: string) {
-    setActiveDiagramId(null);
-    setActiveCatalogId(id);
-    setWorkspaceView("diagrams");
     // #114: Elemente aus einem anderen Kontext nicht im Panel stehen lassen; der eigene Katalog bleibt gewählt.
-    setSidebarSelection((selection) => (selection?.kind === "catalog" && selection.id === id ? selection : null));
+    const selection = selectionRef.current;
+    changeSelection(selection?.kind === "catalog" && selection.id === id ? selection : null, () => {
+      setActiveDiagramId(null);
+      setActiveCatalogId(id);
+      setWorkspaceView("diagrams");
+    });
   }
 
   /** #114: Hauptbereich wechseln – Detail-Panel gehört zum alten Bereich und wird geleert. */
   function switchArea(view: typeof workspaceView) {
-    setActiveDiagramId(null);
-    setActiveCatalogId(null);
-    setWorkspaceView(view);
-    setSidebarSelection((selection) => selectionAfterContextChange(selection, { kind: "area" }));
+    changeSelection(selectionAfterContextChange(selectionRef.current, { kind: "area" }), () => {
+      setActiveDiagramId(null);
+      setActiveCatalogId(null);
+      setWorkspaceView(view);
+    });
   }
 
   async function createCatalog() {
+    // #110: erst nach Speichern/Verwerfen offener Eingaben anlegen – sonst entstünde ein Katalog, der nicht geöffnet wird.
+    if (!await guardUnsaved(() => undefined)) return;
     const created = await sidebarApi.createCatalog({ name: "Neuer Katalog", kind: "elements", columns: ["type", "description"] });
     setSidebarState((s) => ({ ...s, catalogs: [...s.catalogs, created] }));
     setSidebarSelection({ kind: "catalog", id: created.id });
@@ -251,17 +282,33 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
 
   function openDiagram(id: string, known?: { viewpointId?: string }) {
     const diagram = known ?? sidebarState.diagrams.find((d) => d.id === id);
-    setActiveCatalogId(null);
-    setActiveDiagramId(id);
-    setWorkspaceView("diagrams");
     // #114: Nur behalten, was im geöffneten Diagramm wirklich vorkommt.
     const target = sidebarState.diagrams.find((d) => d.id === id);
-    setSidebarSelection((selection) => selectionAfterContextChange(selection, { kind: "diagram", diagram: target }));
-    // Normales Öffnen: keine Link-Aufträge eines früheren Links wiederverwenden.
-    setFocusRequest(null);
-    setViewRequest(null);
-    setCurrentFilterId(diagram?.viewpointId ?? "");
-    setLinkMessage(null);
+    changeSelection(selectionAfterContextChange(selectionRef.current, { kind: "diagram", diagram: target }), () => {
+      setActiveCatalogId(null);
+      setActiveDiagramId(id);
+      setWorkspaceView("diagrams");
+      // Normales Öffnen: keine Link-Aufträge eines früheren Links wiederverwenden.
+      setFocusRequest(null);
+      setViewRequest(null);
+      setCurrentFilterId(diagram?.viewpointId ?? "");
+      setLinkMessage(null);
+    });
+  }
+
+
+  /** Aus dem Detail-Panel ein Diagramm öffnen: das Panel schließt sich dabei. */
+  function openDiagramFromPanel(id: string) {
+    const diagram = sidebarState.diagrams.find((d) => d.id === id);
+    changeSelection(null, () => {
+      setActiveCatalogId(null);
+      setActiveDiagramId(id);
+      setWorkspaceView("diagrams");
+      setFocusRequest(null);
+      setViewRequest(null);
+      setCurrentFilterId(diagram?.viewpointId ?? "");
+      setLinkMessage(null);
+    });
   }
 
   // #113: the name is asked for first, so no „Neues Diagramm“ placeholder is ever stored.
@@ -345,12 +392,14 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         <ResizablePanel side="left" storageKey="eam.panel.sidebar" defaultWidth={240} minWidth={180} maxWidth={520} label="Navigationsbaum">
         <Sidebar
           selection={sidebarSelection}
-          onSelect={(next) => setSidebarSelection((prev) => {
-            if (!next || !prev) return next;
-            if (prev.kind !== next.kind) return next;
-            if ('id' in prev && 'id' in next) return prev.id === next.id ? null : next;
-            return null;
-          })}
+          onSelect={(next) => {
+            const prev = selectionRef.current;
+            // Erneuter Klick auf das gewählte Element schließt das Panel.
+            const toggled = !next || !prev || prev.kind !== next.kind ? next
+              : 'id' in prev && 'id' in next ? (prev.id === next.id ? null : next)
+              : null;
+            changeSelection(toggled);
+          }}
           sidebarState={sidebarState}
           onStateChange={setSidebarState}
           onOpenDiagram={openDiagram}
@@ -396,8 +445,9 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
                 setSidebarState((s) => removeComponentFromState(s, id));
                 setSidebarSelection((selection) => (selection?.kind === "component" && selection.id === id ? null : selection));
               }}
-              onSelectComponent={(id) => setSidebarSelection({ kind: "component", id })}
-              onSelectConnection={(id) => setSidebarSelection({ kind: "connection", id })}
+              onSelectComponent={(id) => changeSelection({ kind: "component", id })}
+              onSelectConnection={(id) => changeSelection({ kind: "connection", id })}
+              selectionResync={selectionResync}
               onClose={() => setActiveDiagramId(null)}
               focusRequest={focusRequest}
               viewRequest={viewRequest}
@@ -411,7 +461,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
               sidebarState={sidebarState}
               onStateChange={setSidebarState}
               selection={sidebarSelection}
-              onSelect={setSidebarSelection}
+              onSelect={(next) => changeSelection(next)}
               onClose={() => { setActiveCatalogId(null); setWorkspaceView("catalogs"); }}
             />
           ) : workspaceView === "catalogs" ? (
@@ -456,10 +506,10 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
               selection={sidebarSelection}
               sidebarState={sidebarState}
               onStateChange={setSidebarState}
-              onSelect={setSidebarSelection}
-              onOpenDiagram={(id) => { openDiagram(id); setSidebarSelection(null); }}
+              onSelect={(next) => changeSelection(next)}
+              onOpenDiagram={(id) => openDiagramFromPanel(id)}
               onOpenCatalog={openCatalog}
-              onClose={() => setSidebarSelection(null)}
+              onClose={() => changeSelection(null)}
               linkFor={linkForSelection}
             />
           </div>

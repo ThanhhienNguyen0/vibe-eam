@@ -20,7 +20,7 @@ import ReactFlow, {
   useEdgesState,
   useNodesState
 } from "reactflow";
-import { ChevronDown, ChevronUp, CircleCheck, GitBranch, Grid3x3, Link2, Maximize, MousePointerClick, PanelLeftClose, PanelLeftOpen, Ruler, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronUp, CircleCheck, CircleX, GitBranch, Grid3x3, Link2, Maximize, MousePointerClick, PanelLeftClose, PanelLeftOpen, Ruler, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import DiagramCoordinates from "./DiagramCoordinates";
 import DiagramExportDialog, { type ExportChoice } from "./DiagramExportDialog";
 import { copyText } from "./CopyLinkButton";
@@ -57,6 +57,7 @@ import {
   type SelectChange
 } from "./diagramSelection";
 import { isRectVisible, paletteAfterResize } from "./viewportFit";
+import { explainValidation, type ExplainedIssue } from "./validationExplain";
 import { edgeSides, type Side } from "./edgeRouting";
 import { GRID_SIZE as GRID_BG, changedNodeLayout, fallbackPosition, findFreePosition, shapeDefaultSize, snapPoint, type Rect } from "./diagramLayout";
 import { sidebarApi } from "./Sidebar/sidebarApi";
@@ -121,6 +122,8 @@ interface Props {
   onViewChange?: (filterId: string) => void;
   /** #123: im Detail-Panel geöffnete Komponente/Verbindung – wird auf der Fläche markiert (null = nichts gewählt). */
   selectedElementId?: string | null;
+  /** #110: ändert sich, wenn ein Auswahlwechsel abgebrochen wurde – die Fläche zeigt dann wieder das Panel-Element. */
+  selectionResync?: number;
 }
 
 interface Suggestion {
@@ -941,6 +944,51 @@ function CreateComponentDialog({
 
 /* ── Editor ─────────────────────────────────────────────────────────────────── */
 
+/** #130: Fehler bzw. Warnungen einer Prüfung – Symbol, Klartext-Label, was zu tun ist und die betroffenen Elemente. */
+function ValidationIssueList({ heading, issues, canFocus, onFocus }: {
+  heading: string;
+  issues: ExplainedIssue[];
+  canFocus: (element: ExplainedIssue["elements"][number]) => boolean;
+  onFocus: (element: ExplainedIssue["elements"][number]) => void;
+}) {
+  const severity = issues[0]?.severity ?? "error";
+  const Icon = severity === "error" ? CircleX : AlertTriangle;
+  const label = severity === "error" ? "Fehler" : "Warnung";
+  return (
+    <div className={`diagram-validation-group diagram-validation-group--${severity}`}>
+      <h4 className="diagram-validation-group-title">
+        <Icon size={14} aria-hidden="true" /> {heading} ({issues.reduce((sum, issue) => sum + issue.count, 0)})
+      </h4>
+      <ul>
+        {issues.map((issue) => (
+          <li key={issue.key} className={`diagram-validation-issue diagram-validation-issue--${severity}`} title={`Technischer Code: ${issue.codes.join(", ")}`}>
+            <span className="diagram-validation-badge">{label}</span>
+            <div className="diagram-validation-text">
+              <strong>
+                {issue.title}
+                {issue.count > 1 && <span className="diagram-validation-count"> · {issue.count}×</span>}
+              </strong>
+              <span>{issue.action}</span>
+              {issue.elements.length > 0 && (
+                <span className="diagram-validation-elements">
+                  Betroffen:{" "}
+                  {issue.elements.map((element) => canFocus(element) ? (
+                    <button key={element.id} type="button" className="diagram-validation-element" onClick={() => onFocus(element)} title="Im Diagramm zeigen und Details öffnen">
+                      {element.label}
+                    </button>
+                  ) : (
+                    <span key={element.id} className="diagram-validation-element diagram-validation-element--static">{element.label}</span>
+                  ))}
+                </span>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function DiagramEditorInner({
   diagram,
   diagrams,
@@ -963,7 +1011,8 @@ function DiagramEditorInner({
   focusRequest,
   viewRequest,
   onViewChange,
-  selectedElementId = null
+  selectedElementId = null,
+  selectionResync = 0
 }: Props) {
   const { canWrite: roleCanWrite } = useAccess();
   const confirm = useConfirm();
@@ -1102,6 +1151,14 @@ function DiagramEditorInner({
   useEffect(() => {
     setSelection((current) => selectionForPanelElement(current, selectedElementId, visibleIdsRef.current));
   }, [selectedElementId]);
+
+  // #110: Wechsel abgebrochen (ungespeicherte Änderungen) – angeklickte Elemente nicht markiert lassen.
+  const lastResyncRef = useRef(selectionResync);
+  useEffect(() => {
+    if (lastResyncRef.current === selectionResync) return;
+    lastResyncRef.current = selectionResync;
+    setSelection(selectionForPanelElement(EMPTY_SELECTION, selectedElementIdRef.current, visibleIdsRef.current));
+  }, [selectionResync]);
 
   // React Flow meldet Klick-, Mehrfach- und Rahmenauswahl nur noch; übernommen wird sie in den Editor-State.
   const handleNodesChange = useCallback((changes: NodeChange[]) => {
@@ -1825,15 +1882,12 @@ function DiagramEditorInner({
   const availableComponents = components.filter((c) => !diagram.componentIds.includes(c.id) && visibleComponentTypeIds.has(c.componentTypeId));
   const contextComp = components.find((c) => c.id === contextMenu.nodeId);
   const diagramIsEmpty = diagram.componentIds.length === 0;
-  const validationGroups = validationResult ? [
-    { title: "Metamodel errors", items: validationResult.errors.filter((item) => item.scope === "metamodel") },
-    { title: "Viewpoint errors", items: validationResult.errors.filter((item) => item.scope === "viewpoint") },
-    { title: "Diagram errors", items: validationResult.errors.filter((item) => !item.scope || item.scope === "diagram") },
-    { title: "Required rule errors", items: validationResult.errors.filter((item) => item.scope === "required-rule") },
-    { title: "Required rule warnings", items: validationResult.warnings.filter((item) => item.scope === "required-rule") },
-    { title: "Viewpoint warnings", items: validationResult.warnings.filter((item) => item.scope === "viewpoint") },
-    { title: "Other warnings", items: validationResult.warnings.filter((item) => !item.scope || (item.scope !== "required-rule" && item.scope !== "viewpoint")) }
-  ].filter((group) => group.items.length > 0) : [];
+  // #130: verständliche deutsche Meldungen statt Codes und IDs, gleiche Befunde zusammengefasst.
+  const explainedValidation = useMemo(
+    () => validationResult ? explainValidation(validationResult, sidebarState, displayedDiagram) : null,
+    [validationResult, sidebarState, displayedDiagram]
+  );
+  const hasValidationDetails = !!explainedValidation && (explainedValidation.errors.length > 0 || explainedValidation.warnings.length > 0);
   const validationStatus = validationResult
     ? validationResult.valid
       ? validationResult.warnings.length > 0 ? "Ansicht gültig mit Warnungen" : "Ansicht gültig"
@@ -1932,7 +1986,7 @@ function DiagramEditorInner({
               {validationErrorCount} Fehler · {validationWarningCount} {validationWarningCount === 1 ? "Warnung" : "Warnungen"}
               {validationStale && " · wird aktualisiert …"}
             </span>
-            {validationGroups.length > 0 && (
+            {hasValidationDetails && (
               <button
                 type="button"
                 className="diagram-validation-toggle"
@@ -1954,21 +2008,24 @@ function DiagramEditorInner({
               <X size={14} />
             </button>
           </div>
-          {!validationCollapsed && validationGroups.length > 0 && (
+          {!validationCollapsed && explainedValidation && hasValidationDetails && (
             <div className="diagram-validation-details" id="diagram-validation-details">
-              {validationGroups.map((group) => (
-                <div key={group.title} className="diagram-validation-group">
-                  <span className="muted">{group.title}</span>
-                  <ul>
-                    {group.items.map((item, index) => (
-                      <li key={`${group.title}-${index}`}>
-                        <strong>{item.severity.toUpperCase()} {item.code}</strong>: {item.message}
-                        {(item.ruleId || item.affectedEntityId) && <span className="muted"> ({item.ruleId ?? item.affectedEntityId})</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              {explainedValidation.errors.length > 0 && (
+                <ValidationIssueList
+                  heading="Fehler – machen die Ansicht ungültig"
+                  issues={explainedValidation.errors}
+                  canFocus={(element) => element.kind === "component" ? visibleIds.nodeIds.has(element.id) : visibleIds.edgeIds.has(element.id)}
+                  onFocus={(element) => element.kind === "component" ? onSelectComponent(element.id) : onSelectConnection(element.id)}
+                />
+              )}
+              {explainedValidation.warnings.length > 0 && (
+                <ValidationIssueList
+                  heading="Warnungen – Hinweise, die Ansicht bleibt gültig"
+                  issues={explainedValidation.warnings}
+                  canFocus={(element) => element.kind === "component" ? visibleIds.nodeIds.has(element.id) : visibleIds.edgeIds.has(element.id)}
+                  onFocus={(element) => element.kind === "component" ? onSelectComponent(element.id) : onSelectConnection(element.id)}
+                />
+              )}
             </div>
           )}
         </section>

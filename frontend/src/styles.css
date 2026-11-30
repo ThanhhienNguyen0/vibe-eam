@@ -1947,6 +1947,75 @@ tr.attention td {
   padding-right: 4px;
 }
 
+/* #130: Fehler und Warnungen getrennt, mit Symbol, Klartext-Label und Handlungshinweis. */
+.diagram-validation-group { display: grid; gap: 4px; }
+.diagram-validation-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+.diagram-validation-group--error .diagram-validation-group-title { color: #b91c1c; }
+.diagram-validation-group--warning .diagram-validation-group-title { color: #92400e; }
+.diagram-validation-panel .diagram-validation-group ul {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+.diagram-validation-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid;
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: #fff;
+  color: #1e293b;
+}
+.diagram-validation-issue--error { border-color: #fecaca; border-left-color: #dc2626; }
+.diagram-validation-issue--warning { border-color: #fde68a; border-left-color: #d97706; }
+.diagram-validation-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+}
+.diagram-validation-issue--error .diagram-validation-badge { background: #fee2e2; color: #991b1b; }
+.diagram-validation-issue--warning .diagram-validation-badge { background: #fef3c7; color: #92400e; }
+.diagram-validation-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.diagram-validation-text > strong { font-size: 13px; }
+.diagram-validation-count { color: #64748b; font-weight: 600; }
+.diagram-validation-elements {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: #475569;
+}
+.diagram-validation-element {
+  min-height: 22px;
+  padding: 0 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: #1d4ed8;
+  font-size: 12px;
+}
+.diagram-validation-element:hover { background: #eff6ff; border-color: #93c5fd; }
+.diagram-validation-element--static { display: inline-flex; align-items: center; color: #475569; }
+
 /* Niedrige Fenster (z. B. 1280×720 mit offenem Detail-Panel, Toolbar bricht um): Liste knapper halten. */
 @media (max-height: 800px) {
   .diagram-validation-details { max-height: 12vh; }
