@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { absoluteLink, ALL_VIEWS, buildDeepLinkPath, filterIdFromView, parseDeepLink, resolveDeepLink, viewParam, type DeepLink } from "./deepLink";
+import { absoluteLink, ALL_VIEWS, buildDeepLinkPath, filterIdFromView, linkPlace, parseDeepLink, resolveDeepLink, viewParam, type DeepLink } from "./deepLink";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 
 const state: SidebarState = {
@@ -113,5 +113,32 @@ describe("REQ-12 deep links: resolving against the model", () => {
     expect(filterIdFromView(undefined, "business")).toBe("business");
     expect(filterIdFromView(ALL_VIEWS, "business")).toBe("");
     expect(filterIdFromView("other", "business")).toBe("other");
+  });
+});
+
+describe("#115 main areas and catalogs have their own address", () => {
+  it("round-trips every main area and a catalog", () => {
+    for (const area of ["catalogs", "metamodel", "users", "audit"] as const) {
+      const link: DeepLink = { kind: "area", area };
+      expect(buildDeepLinkPath(link)).toBe(`/${area}`);
+      expect(parseDeepLink(`/${area}`)).toEqual(link);
+    }
+    expect(buildDeepLinkPath({ kind: "catalog", id: "cat:1" })).toBe("/catalog/cat%3A1");
+    expect(parseDeepLink("/catalog/cat%3A1")).toEqual({ kind: "catalog", id: "cat:1" });
+    expect(parseDeepLink("/unknown")).toEqual({ kind: "invalid", path: "/unknown" });
+  });
+
+  it("opens existing catalogs and explains missing ones", () => {
+    const withCatalog = { ...state, catalogs: [{ id: "cat1", name: "Infrastruktur", description: "", kind: "elements" as const, componentTypeIds: [], connectionTypeIds: [], propertyKeys: [], columns: [] }] };
+    expect(resolveDeepLink({ kind: "catalog", id: "cat1" }, withCatalog)).toEqual({ catalogId: "cat1" });
+    expect(resolveDeepLink({ kind: "catalog", id: "gone" }, withCatalog).error).toContain("Katalog gibt es nicht");
+    expect(resolveDeepLink({ kind: "area", area: "audit" }, state)).toEqual({ area: "audit" });
+  });
+
+  it("adds a history entry only when the place changes, so „Zurück“ stays in the app", () => {
+    expect(linkPlace({ kind: "area", area: "catalogs" })).not.toBe(linkPlace({ kind: "home" }));
+    expect(linkPlace({ kind: "diagram", diagramId: "d1", selectId: "a" })).toBe(linkPlace({ kind: "diagram", diagramId: "d1", selectId: "b" }));
+    // Selecting a component on the start page only replaces the address.
+    expect(linkPlace({ kind: "component", id: "c1" })).toBe(linkPlace({ kind: "home" }));
   });
 });

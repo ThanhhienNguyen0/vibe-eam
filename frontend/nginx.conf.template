@@ -1,3 +1,6 @@
+# #132: keine Versionsangabe nach außen.
+server_tokens off;
+
 server {
   listen 80;
   server_name _;
@@ -5,12 +8,25 @@ server {
   root /usr/share/nginx/html;
   index index.html;
 
+  # #132: Sicherheitsheader für alle Antworten (auch Fehlerseiten und die proxied API: „always“).
+  # CSP: nur eigene Ressourcen. 'unsafe-inline' bei Styles ist nötig, weil React Flow und die Diagramm-Knoten
+  # Inline-Styles setzen; Skripte bleiben streng auf 'self' beschränkt. data:/blob: für Icons und den Bild-Export.
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+  # HSTS wirkt nur, wenn die Seite per HTTPS ausgeliefert wird (TLS endet beim Hosting-Proxy); über HTTP ignorieren Browser den Header.
+  add_header Strict-Transport-Security "max-age=31536000" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
   location /api/ {
     proxy_pass ${BACKEND_UPSTREAM};
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # Technische Details des Backends nicht weiterreichen.
+    proxy_hide_header X-Powered-By;
   }
 
   location / {

@@ -16,19 +16,23 @@ interface AuthResult {
 
 const sidebarBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "/api/sidebar";
 export const API_ROOT = sidebarBase.endsWith("/sidebar") ? sidebarBase.slice(0, -8) : "/api";
-const TOKEN_KEY = "eam.auth.token";
+/**
+ * #131: Die Sitzung liegt in einem httpOnly-Cookie, das der Browser selbst mitschickt – JavaScript sieht
+ * das Token nie. Frühere Versionen legten es im localStorage ab; dieser Schlüssel wird nur noch entfernt.
+ */
+const LEGACY_TOKEN_KEY = "eam.auth.token";
 
-export function getAuthToken(): string | null {
-  return window.localStorage.getItem(TOKEN_KEY);
-}
-
-export function setAuthToken(token: string): void {
-  window.localStorage.setItem(TOKEN_KEY, token);
-}
-
+/** Entfernt ein altes, noch im localStorage liegendes Token (Migration). */
 export function clearAuthToken(): void {
-  window.localStorage.removeItem(TOKEN_KEY);
+  try {
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {
+    // Kein Zugriff auf den Speicher (z. B. privater Modus) – dann liegt dort auch nichts.
+  }
 }
+
+/** Schutz vor fremden Seiten (CSRF): nur die eigene App setzt diesen Header bei Anfragen mit Cookie. */
+export const CSRF_HEADERS = { "X-EAM-CSRF": "1" } as const;
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string, public readonly body: Record<string, unknown> = {}) { super(message); }
@@ -44,12 +48,12 @@ export function handleAuthStatus(status: number): void {
 }
 
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const token = getAuthToken();
   const response = await fetch(url, {
     ...init,
+    credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...CSRF_HEADERS,
       ...init?.headers
     }
   });

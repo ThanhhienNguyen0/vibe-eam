@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Catalog, ComponentShape, ComponentType, ConnectionType, SidebarState } from "./sidebarTypes.js";
 import { catalogColumnKeys } from "../catalog/catalogModel.js";
+import { parseFolderTree } from "./folderTree.js";
 import { connectionsInvalidAfterTypeChange, validateConnectionInstance, validateDiagram } from "./metamodelRules.js";
 import { checkElementName } from "./nameRules.js";
 import { OptimisticLockError, ResourceNotFoundError } from "../persistence/databaseSidebarRepository.js";
@@ -50,7 +51,9 @@ import {
   updateViewpoint,
   addCatalog,
   updateCatalog,
-  deleteCatalog
+  deleteCatalog,
+  readFolderTree,
+  updateFolderTree
 } from "./sidebarStore.js";
 
 const router = Router();
@@ -140,6 +143,32 @@ function parseCatalog(body: Record<string, unknown>, state: SidebarState, existi
   if (propertyKeys.length > 200 || propertyKeys.some((key) => key.length > 200)) return { error: "Zu viele oder zu lange Eigenschaftsnamen." };
   return { value: { name, description: (merged.description as string | undefined) ?? "", kind, componentTypeIds, connectionTypeIds, propertyKeys, columns } };
 }
+
+// ── Ordner im Navigationsbaum ────────────────────────────────────────────────
+
+router.get("/folders", async (_req, res, next) => {
+  try {
+    res.json(await readFolderTree());
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put("/folders", async (req, res, next) => {
+  try {
+    const version = expectedVersion(req.header("if-match"));
+    const state = await readSidebarState();
+    const parsed = parseFolderTree(req.body, {
+      components: new Set(state.components.map((item) => item.id)),
+      diagrams: new Set(state.diagrams.map((item) => item.id)),
+      catalogs: new Set(state.catalogs.map((item) => item.id))
+    });
+    if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+    res.json(await updateFolderTree(parsed.tree, version));
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ── Catalogs (REQ-31) ────────────────────────────────────────────────────────
 

@@ -6,6 +6,7 @@ import type {
   ConnectionType,
   Catalog,
   Diagram,
+  FolderTree,
   MetamodelDefinition,
   MetamodelImportResult,
   SidebarState,
@@ -36,7 +37,16 @@ function withoutWarnings<T>(response: WithWarnings<T>): T {
 }
 
 export const sidebarApi = {
-  getAll: () => request<SidebarState>(`${BASE}/`),
+  getAll: async (): Promise<SidebarState> => {
+    // Die Ordner sind nicht Teil des Modells; fehlen sie (z. B. älteres Backend), bleibt der Baum einfach ohne Ordner.
+    const [state, folderTree] = await Promise.all([
+      request<SidebarState>(`${BASE}/`),
+      request<FolderTree>(`${BASE}/folders`).catch(() => undefined)
+    ]);
+    return folderTree ? { ...state, folderTree } : state;
+  },
+  updateFolderTree: (tree: Pick<FolderTree, "folders" | "placements">, expectedVersion: number) =>
+    request<FolderTree>(`${BASE}/folders`, { method: "PUT", headers: { "If-Match": String(expectedVersion) }, body: JSON.stringify({ folders: tree.folders, placements: tree.placements }) }),
 
   exportMetamodel: () =>
     request<MetamodelDefinition>(`${BASE}/metamodel/export`),

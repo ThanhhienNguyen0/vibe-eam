@@ -16,6 +16,8 @@ import { elementNameError, isPlaceholderName, placeholderQuestion, placeholderWa
 import { useSecondConfirmation } from "./useSecondConfirmation";
 import { SaveButton, SaveTargetContext } from "./SaveButton";
 import { announceSaved, feedbackTarget } from "../savedFeedback";
+import { usePendingEdit } from "../unsavedChanges";
+import { componentUndoEntry, connectionUndoEntry, modelUndo } from "../modelUndo";
 import type {
   ComponentInstance,
   ComponentShape,
@@ -226,7 +228,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
   if (selection.kind === "connectionRules") {
     return (
       <DetailWrapper title="Connection Rules" onClose={onClose}>
-        <p className="muted">Connection Rules sind die fachliche Quelle fuer erlaubte Source-Type / Relation / Target-Type Kombinationen.</p>
+        <p className="muted">Connection Rules sind die fachliche Quelle für erlaubte Source-Type / Relation / Target-Type Kombinationen.</p>
         <div className="sb-instance-list">
           {connectionRules.map((rule) => {
             const source = componentTypes.find((type) => type.id === rule.sourceComponentTypeId);
@@ -269,7 +271,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
   if (selection.kind === "viewpoints") {
     return (
       <DetailWrapper title="Viewpoints" onClose={onClose}>
-        <p className="muted">Stakeholder-Sichten definieren erlaubte und verpflichtende Typen fuer Diagramme.</p>
+        <p className="muted">Stakeholder-Sichten definieren erlaubte und verpflichtende Typen für Diagramme.</p>
         <div className="sb-type-grid">
           {viewpoints.map((vp) => (
             <div key={vp.id} className="sb-type-card" onClick={() => onSelect({ kind: "viewpoint", id: vp.id })}>
@@ -362,6 +364,8 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             if (!result.applied) return;
             onStateChange({ ...sidebarState, components: components.map((c) => (c.id === comp.id ? result.value : c)) });
             announceSaved(feedbackTarget("component", comp.id));
+            // #116: gespeicherte Änderung lässt sich im Diagramm rückgängig machen.
+            modelUndo.push(componentUndoEntry(comp, result.value));
           }}
           onUseExisting={async (existingId) => {
             // Only offered while the new element is still unused, so nothing but the element itself is removed.
@@ -372,6 +376,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             );
             if (!result.applied) return;
             onStateChange(removeComponentFromState(sidebarState, comp.id));
+            modelUndo.clear();
             onSelect({ kind: "component", id: existingId });
           }}
         />
@@ -431,6 +436,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
             if (!result.applied) return;
             onStateChange({ ...sidebarState, connections: connections.map((c) => (c.id === conn.id ? result.value : c)) });
             announceSaved(feedbackTarget("connection", conn.id));
+            modelUndo.push(connectionUndoEntry(conn, result.value, `Änderung an der Verbindung ${src?.name ?? "?"} → ${tgt?.name ?? "?"}`));
           }}
         />
       </DetailWrapper>
@@ -670,6 +676,19 @@ function ComponentTypeEditor({
     set("allowedInViewpointIds", list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Typ „${ct.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft, duplicates.length > 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -799,6 +818,19 @@ function ConnectionTypeEditor({
     set(key, safeList.includes(id) ? safeList.filter((x) => x !== id) : [...safeList, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Verbindungstyp „${ct.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft, duplicates.length > 0);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -849,8 +881,8 @@ function ConnectionTypeEditor({
           </label>
         ))}
       </div>
-      <h3>Pflichtregeln fuer Quellen</h3>
-      <p className="muted sb-custom-hint">Wenn ein Diagramm einen dieser Quelltypen enthaelt, kann diese Verbindung als Pflichtregel geprueft werden.</p>
+      <h3>Pflichtregeln für Quellen</h3>
+      <p className="muted sb-custom-hint">Wenn ein Diagramm einen dieser Quelltypen enthält, kann diese Verbindung als Pflichtregel geprüft werden.</p>
       <div className="sb-check-list">
         {componentTypes.map((t) => (
           <label key={t.id} className="sb-check-row">
@@ -860,7 +892,7 @@ function ConnectionTypeEditor({
           </label>
         ))}
       </div>
-      <h3>Pflichtregeln fuer Ziele</h3>
+      <h3>Pflichtregeln für Ziele</h3>
       <div className="sb-check-list">
         {componentTypes.map((t) => (
           <label key={t.id} className="sb-check-row">
@@ -905,6 +937,19 @@ function ConnectionRuleEditor({
     set("viewpointIds", list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: "dieser Connection Rule",
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Source Component Type
@@ -984,6 +1029,19 @@ function ViewpointEditor({
     set(key, list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
+  // #110
+  usePendingEdit(dirty ? {
+    label: `dem Viewpoint „${viewpoint.name}“`,
+    canSave: true,
+    save: async () => {
+      try {
+        await onSave(draft);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  } : null);
   return (
     <div className="sb-form">
       <label>Name<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -1282,20 +1340,29 @@ function ComponentEditor({
     setDraft((prev) => ({ ...prev, [key]: val }));
   }
 
-  async function save() {
-    if (nameError || conflicts.length > 0) return;
-    if (!placeholderStep.confirm()) return;
+  async function save(): Promise<boolean> {
+    if (nameError || conflicts.length > 0) return false;
+    if (!placeholderStep.confirm()) return false;
     setSaveError("");
     try {
       await onSave(draft, duplicates.length > 0, placeholderHint !== null);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
   const selectedType = componentTypes.find((t) => t.id === draft.componentTypeId);
   const typeKeys = selectedType?.customPropertyKeys ?? [];
 
+  // #110: ungespeicherte Eingaben beim Auswahlwechsel nicht stillschweigend verlieren.
+  usePendingEdit(dirty ? {
+    label: `„${comp.name}“`,
+    canSave: !nameError && conflicts.length === 0,
+    blockedReason: nameError || (conflicts.length > 0 ? "Der neue Typ passt nicht zu bestehenden Verbindungen." : undefined),
+    save
+  } : null);
   return (
     <div className="sb-form">
       <label>Name
@@ -1431,15 +1498,19 @@ function ConnectionEditor({
     setDraft((prev) => ({ ...prev, [key]: val }));
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     setSaveError("");
     try {
       await onSave(draft);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
+  // #110
+  usePendingEdit(dirty ? { label: `der Verbindung „${conn.name || `${components.find((c) => c.id === conn.sourceComponentId)?.name ?? "?"} → ${components.find((c) => c.id === conn.targetComponentId)?.name ?? "?"}`}“`, canSave: true, save } : null);
   return (
     <div className="sb-form">
       <label>Name (optional)<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
@@ -1519,17 +1590,21 @@ function DiagramMetaEditor({
   const placeholderHint = placeholderWarning(draft.name, diagram.name);
   const placeholderStep = useSecondConfirmation(placeholderHint, draft.name);
 
-  async function save() {
-    if (nameError) return;
-    if (!placeholderStep.confirm()) return;
+  async function save(): Promise<boolean> {
+    if (nameError) return false;
+    if (!placeholderStep.confirm()) return false;
     setSaveError("");
     try {
       await onSave(draft, placeholderHint !== null);
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Speichern fehlgeschlagen.");
+      return false;
     }
   }
 
+  // #110
+  usePendingEdit(dirty ? { label: `dem Diagramm „${diagram.name}“`, canSave: !nameError, blockedReason: nameError || undefined, save } : null);
   return (
     <div className="sb-form">
       <label>Name

@@ -1947,6 +1947,75 @@ tr.attention td {
   padding-right: 4px;
 }
 
+/* #130: Fehler und Warnungen getrennt, mit Symbol, Klartext-Label und Handlungshinweis. */
+.diagram-validation-group { display: grid; gap: 4px; }
+.diagram-validation-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+.diagram-validation-group--error .diagram-validation-group-title { color: #b91c1c; }
+.diagram-validation-group--warning .diagram-validation-group-title { color: #92400e; }
+.diagram-validation-panel .diagram-validation-group ul {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  list-style: none;
+}
+.diagram-validation-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid;
+  border-left-width: 4px;
+  border-radius: 6px;
+  background: #fff;
+  color: #1e293b;
+}
+.diagram-validation-issue--error { border-color: #fecaca; border-left-color: #dc2626; }
+.diagram-validation-issue--warning { border-color: #fde68a; border-left-color: #d97706; }
+.diagram-validation-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+}
+.diagram-validation-issue--error .diagram-validation-badge { background: #fee2e2; color: #991b1b; }
+.diagram-validation-issue--warning .diagram-validation-badge { background: #fef3c7; color: #92400e; }
+.diagram-validation-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.diagram-validation-text > strong { font-size: 13px; }
+.diagram-validation-count { color: #64748b; font-weight: 600; }
+.diagram-validation-elements {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: #475569;
+}
+.diagram-validation-element {
+  min-height: 22px;
+  padding: 0 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: #1d4ed8;
+  font-size: 12px;
+}
+.diagram-validation-element:hover { background: #eff6ff; border-color: #93c5fd; }
+.diagram-validation-element--static { display: inline-flex; align-items: center; color: #475569; }
+
 /* Niedrige Fenster (z. B. 1280×720 mit offenem Detail-Panel, Toolbar bricht um): Liste knapper halten. */
 @media (max-height: 800px) {
   .diagram-validation-details { max-height: 12vh; }
@@ -4613,3 +4682,104 @@ tr.attention td {
   opacity: 0;
   pointer-events: none;
 }
+
+/* ── #116: Ergebnis von „Rückgängig“ (Diagramm, Detail-Panel, Ordner) – schwebt unten mittig ── */
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 1000;
+  transform: translateX(-50%);
+  max-width: min(600px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 8px 9px 14px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 16%);
+  color: #047857;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  animation: diagram-notice-in 160ms ease-out;
+}
+.undo-toast > svg { flex: none; }
+.undo-toast .sb-close-btn { flex: none; color: inherit; }
+.undo-toast--danger { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+@media (prefers-reduced-motion: reduce) { .undo-toast { animation: none; } }
+
+/* ── Eigene Ordner im Navigationsbaum ── */
+.sb-tree-folder-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 6px;
+  color: #334155;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.sb-tree-folder-header:hover { background: #f1f5f9; }
+.sb-tree-folder-header:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+.sb-tree-folder-header .sb-tree-folder-icon { flex: none; color: #d97706; }
+.sb-tree-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sb-tree-folder-count { flex: none; color: #94a3b8; font-size: 11px; }
+.sb-tree-folder-actions { display: none; gap: 2px; }
+.sb-tree-folder-header:hover .sb-tree-folder-actions,
+.sb-tree-folder-header:focus-within .sb-tree-folder-actions { display: inline-flex; }
+.sb-tree-folder-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #64748b;
+}
+.sb-tree-folder-actions button:hover { background: #e2e8f0; color: #0f172a; }
+.sb-tree-folder-children { margin-left: 12px; padding-left: 6px; border-left: 1px dashed #e2e8f0; }
+.sb-tree-drop-target { background: #dbeafe !important; box-shadow: inset 0 0 0 1px #3b82f6; }
+.sb-tree-folder-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #93c5fd;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.sb-tree-folder-error { display: block; margin: 0 0 4px 26px; color: #b91c1c; font-size: 11px; }
+.sb-tree-root-drop {
+  margin: 4px 4px 2px;
+  padding: 4px 8px;
+  border: 1px dashed #93c5fd;
+  border-radius: 6px;
+  color: #1d4ed8;
+  font-size: 11px;
+  text-align: center;
+}
+.sb-tree-new-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 4px 4px;
+  min-height: 22px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+}
+.sb-tree-new-folder-btn:hover { color: #1d4ed8; background: #eff6ff; }
+
+/* #116: globaler Rückgängig-Button in der Kopfzeile */
+.account-menu .global-undo-btn:disabled { opacity: 0.45; cursor: default; }
+.account-menu .global-undo-btn:not(:disabled):hover { border-color: #93c5fd; background: #eff6ff; color: #1d4ed8; }

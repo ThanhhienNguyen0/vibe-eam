@@ -12,7 +12,7 @@ const crud = (path: string, permission: Permission): RoutePolicy[] => [
 export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("GET", "/api/health", "public"),
   route("POST", "/api/auth/register", "public"), route("POST", "/api/auth/login", "public"),
-  route("GET", "/api/auth/me", "read"), route("POST", "/api/auth/logout", "read"),
+  route("GET", "/api/auth/me", "read"), route("POST", "/api/auth/logout", "public"),
   route("GET", "/api/users", "users:manage"), route("POST", "/api/users", "users:manage"),
   route("PATCH", "/api/users/:id/role", "users:manage"),
   route("GET", "/api/sidebar", "read"),
@@ -25,6 +25,7 @@ export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("POST", "/api/sidebar/diagrams/:id/components", "architecture:write"),
   route("POST", "/api/sidebar/diagrams/:id/connections", "architecture:write"),
   route("GET", "/api/sidebar/diagrams/:id", "read"), route("GET", "/api/sidebar/diagrams/:id/validate", "read"),
+  route("GET", "/api/sidebar/folders", "read"), route("PUT", "/api/sidebar/folders", "architecture:write"),
   route("GET", "/api/sidebar/export", "read"), route("GET", "/api/sidebar/import/template", "read"),
   route("POST", "/api/sidebar/import/preview", "architecture:write"), route("POST", "/api/sidebar/import/commit", "architecture:write"),
   route("GET", "/api/sidebar/audit-log", "audit:read"),

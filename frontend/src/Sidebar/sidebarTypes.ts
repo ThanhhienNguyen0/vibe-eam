@@ -247,6 +247,25 @@ export interface MetamodelImportResult {
   };
 }
 
+/** Bereich des Navigationsbaums, in dem eigene Ordner angelegt werden können. */
+export type FolderSection = "components" | "diagrams" | "catalogs";
+
+export interface TreeFolder {
+  id: string;
+  section: FolderSection;
+  name: string;
+  /** Übergeordneter Ordner desselben Bereichs; null = direkt unter dem Bereich. */
+  parentId: string | null;
+}
+
+/** Eigene Ordner im Navigationsbaum – eine versionierte Struktur pro Firma (eigener Endpunkt, nicht Teil des Modell-Exports). */
+export interface FolderTree {
+  version: number;
+  folders: TreeFolder[];
+  /** `${section}:${itemId}` → Ordner-ID; Elemente ohne Eintrag liegen direkt unter dem Bereich. */
+  placements: Record<string, string>;
+}
+
 export interface SidebarState {
   dataRevision?: number;
   metamodel: Metamodel;
@@ -260,4 +279,6 @@ export interface SidebarState {
   diagrams: Diagram[];
   viewpoints: Viewpoint[];
   catalogs: Catalog[];
+  /** Eigene Ordner im Navigationsbaum (wird separat geladen). */
+  folderTree?: FolderTree;
 }

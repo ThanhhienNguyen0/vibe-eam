@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import type { FolderTree } from "./folderTree.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
@@ -448,7 +449,7 @@ const EAM_VIEWPOINTS: Viewpoint[] = [
     name: "Management View",
     description: "Executive overview of business-critical architecture elements.",
     stakeholderRole: "Management",
-    purpose: "Schnelle Uebersicht ueber geschaeftskritische Architekturteile.",
+    purpose: "Schnelle Übersicht über geschäftskritische Architekturteile.",
     allowedComponentTypeIds: ["ct-stakeholder", "ct-goal", "ct-capability", "ct-app"],
     allowedConnectionTypeIds: ["conn-interested-in", "conn-supports", "conn-serves"],
     requiredComponentTypeIds: ["ct-capability"],
@@ -460,7 +461,7 @@ const EAM_VIEWPOINTS: Viewpoint[] = [
     name: "Business Owner View",
     description: "Business processes, capabilities and supporting applications.",
     stakeholderRole: "Business Owner",
-    purpose: "Geschaeftsprozesse, Capabilities und unterstuetzende Anwendungen verstehen.",
+    purpose: "Geschäftsprozesse, Capabilities und unterstützende Anwendungen verstehen.",
     allowedComponentTypeIds: ["ct-capability", "ct-proc", "ct-app", "ct-stakeholder"],
     allowedConnectionTypeIds: ["conn-realizes", "conn-serves", "conn-responsible-for"],
     requiredComponentTypeIds: ["ct-capability"],
@@ -496,7 +497,7 @@ const EAM_VIEWPOINTS: Viewpoint[] = [
     name: "Full Architecture View",
     description: "Complete architecture view for architects.",
     stakeholderRole: "Architect",
-    purpose: "Vollstaendige Sicht fuer Architekt:innen.",
+    purpose: "Vollständige Sicht für Architekt:innen.",
     allowedComponentTypeIds: ["ct-stakeholder", "ct-goal", "ct-capability", "ct-proc", "ct-app", "ct-data-object", "ct-technology-node", "ct-org-unit"],
     allowedConnectionTypeIds: EAM_CONNECTION_TYPES.map((type) => type.id),
     requiredComponentTypeIds: [],
@@ -1492,6 +1493,14 @@ export async function updateDiagram(id: string, patch: Partial<Diagram>, expecte
   if (idx === -1) return null;
   const value = { ...state.diagrams[idx], ...patch, id, version: state.diagrams[idx].version };
   return databaseSidebarRepository().updateDiagram(requireCompanyId(), value, expectedVersion, authenticatedAuditActor());
+}
+
+export async function readFolderTree(): Promise<FolderTree> {
+  return databaseSidebarRepository().readFolderTree(requireCompanyId());
+}
+
+export async function updateFolderTree(tree: Omit<FolderTree, "version">, expectedVersion: number): Promise<FolderTree> {
+  return databaseSidebarRepository().updateFolderTree(requireCompanyId(), tree, expectedVersion, authenticatedAuditActor());
 }
 
 export async function addCatalog(catalog: Catalog): Promise<Catalog> {

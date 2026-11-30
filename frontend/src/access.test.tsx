@@ -111,3 +111,16 @@ describe("role-aware rendering", () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
   });
 });
+
+describe("#115 main areas per role", () => {
+  it("opens areas only with the matching right", async () => {
+    const { canOpenArea } = await import("./access");
+    expect(canOpenArea("Viewer", "catalogs")).toBe(true);
+    expect(canOpenArea("Viewer", "users")).toBe(false);
+    expect(canOpenArea("Architect", "metamodel")).toBe(false);
+    expect(canOpenArea("Architect", "audit")).toBe(true);
+    expect(canOpenArea("Viewer", "audit")).toBe(false);
+    expect(canOpenArea("Admin", "users")).toBe(true);
+    expect(canOpenArea(null, "catalogs")).toBe(false);
+  });
+});

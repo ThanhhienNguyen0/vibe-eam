@@ -18,6 +18,7 @@ import type {
   AuditWrite
 } from "../audit/auditTypes.js";
 import { removeDanglingInstanceReferences } from "./stateOperations.js";
+import { storedFolderTree, type FolderTree } from "../Sidebar/folderTree.js";
 
 /** `catalogs` is undefined until the company stored catalogs once, so starter catalogs can be seeded. */
 export type PersistedSidebarState = Omit<SidebarState, "catalogs"> & { catalogs?: SidebarState["catalogs"] };
@@ -998,6 +999,39 @@ export class PrismaSidebarStateRepository implements SidebarStateRepository {
     }, async () => (await this.prisma.connectionInstance.findFirst({
       where: { id, companyId }, select: { id: true, version: true, name: true }
     })) ?? { id, version: expectedVersion });
+  }
+
+  /** Folders of the navigation tree; an empty tree until the company created its first folder. */
+  async readFolderTree(companyId: string): Promise<FolderTree> {
+    const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { folderTree: true, folderTreeVersion: true } });
+    if (!company) throw new ResourceNotFoundError("Company not found.");
+    return storedFolderTree(company.folderTree, company.folderTreeVersion);
+  }
+
+  /** Replaces the folder tree – only against the current version, so nobody's change is overwritten. */
+  async updateFolderTree(
+    companyId: string,
+    tree: Omit<FolderTree, "version">,
+    expectedVersion: number,
+    actor: AuditActorInput = { type: "system", label: "System" }
+  ): Promise<FolderTree> {
+    return this.withLockedCompany(companyId, async (tx) => {
+      const company = await tx.company.findUnique({ where: { id: companyId }, select: { folderTree: true, folderTreeVersion: true } });
+      if (!company) throw new ResourceNotFoundError("Company not found.");
+      if (company.folderTreeVersion !== expectedVersion) {
+        throw new OptimisticLockError({ id: "folders", version: company.folderTreeVersion, name: "Ordnerstruktur" });
+      }
+      const before = storedFolderTree(company.folderTree, company.folderTreeVersion);
+      const mutation = auditMutation("folders", companyId, "Ordnerstruktur", { folders: before.folders, placements: before.placements }, tree);
+      if (!mutation) return before;
+      await tx.company.update({ where: { id: companyId }, data: { folderTree: json(tree), folderTreeVersion: { increment: 1 } } });
+      await this.appendAuditEntries(tx, companyId, actor, [mutation]);
+      return { ...tree, version: expectedVersion + 1 };
+    }, async () => ({
+      id: "folders",
+      name: "Ordnerstruktur",
+      version: (await this.prisma.company.findUnique({ where: { id: companyId }, select: { folderTreeVersion: true } }))?.folderTreeVersion ?? expectedVersion
+    }));
   }
 
   async updateDiagram(companyId: string, value: Diagram, expectedVersion: number, actor: AuditActorInput = { type: "system", label: "System" }): Promise<Diagram> {

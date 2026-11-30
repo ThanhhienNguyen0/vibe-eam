@@ -1,9 +1,10 @@
 import ResizablePanel from "./ResizablePanel";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, X } from "lucide-react";
+import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
 import {
   absoluteLink,
   buildDeepLinkPath,
+  linkPlace,
   filterIdFromView,
   parseDeepLink,
   resolveDeepLink,
@@ -20,13 +21,17 @@ import CreateElementDialog from "./Sidebar/CreateElementDialog";
 import MetamodelView from "./MetamodelView";
 import { sidebarApi } from "./Sidebar/sidebarApi";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
-import { authApi, clearAuthToken, getAuthToken, setAuthToken, type AuthUser } from "./authApi";
-import { AccessContext, ROLE_DESCRIPTIONS, ROLE_LABELS, useAccess } from "./access";
+import { ApiError, authApi, clearAuthToken, type AuthUser } from "./authApi";
+import { AccessContext, canOpenArea, ROLE_DESCRIPTIONS, ROLE_LABELS, useAccess } from "./access";
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
+import { useUnsavedGuard } from "./unsavedChanges";
+import { modelUndo, useNextUndo } from "./modelUndo";
+import { isUndoShortcut, undoMessage, UNDO_SHORTCUT } from "./undoStack";
+import { isTextEntryTarget } from "./diagramSelection";
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -37,11 +42,12 @@ export default function App() {
     // #117: unsaved writes of this login must never be re-sent under another login.
     const unauthorized = () => { saveTracker.reset(); clearAuthToken(); setUser(null); setCheckingAuth(false); };
     window.addEventListener("eam:unauthorized", unauthorized);
-    if (!getAuthToken()) {
-      setCheckingAuth(false);
-    } else {
-      authApi.me().then(setUser).catch((e) => setAuthError(e.message)).finally(() => setCheckingAuth(false));
-    }
+    // #131: altes Token aus dem localStorage entfernen; die Sitzung prüft der Server anhand des Cookies.
+    clearAuthToken();
+    authApi.me()
+      .then(setUser)
+      .catch((e) => { if (!(e instanceof ApiError && e.status === 401)) setAuthError(e.message); })
+      .finally(() => setCheckingAuth(false));
     return () => window.removeEventListener("eam:unauthorized", unauthorized);
   }, []);
 
@@ -49,19 +55,29 @@ export default function App() {
     void authApi.me().then((current) => { setUser(current); setAuthError(""); }).catch((e) => setAuthError(e.message));
   }
 
+  const loggedInRef = useRef(false);
+  loggedInRef.current = user !== null;
   useEffect(() => {
-    const refresh = () => { if (getAuthToken()) refreshUser(); };
+    const refresh = () => { if (loggedInRef.current) refreshUser(); };
     window.addEventListener("focus", refresh);
     window.addEventListener("eam:forbidden", refresh);
     return () => { window.removeEventListener("focus", refresh); window.removeEventListener("eam:forbidden", refresh); };
   }, []);
 
   if (checkingAuth) return <div className="auth-shell"><div className="auth-card">Anmeldung wird geprüft …</div></div>;
-  if (!user && getAuthToken() && authError) return <div className="auth-shell"><div className="auth-card" role="alert">{authError}<button onClick={refreshUser}>Erneut prüfen</button><button onClick={() => { clearAuthToken(); setAuthError(""); }}>Abmelden</button></div></div>;
-  if (!user) return <AuthScreen onAuthenticated={(result) => { setAuthToken(result.token); setUser(result.user); }} />;
+  if (!user && authError) return <div className="auth-shell"><div className="auth-card" role="alert">{authError}<button onClick={refreshUser}>Erneut prüfen</button><button onClick={() => { void authApi.logout().catch(() => undefined); setAuthError(""); }}>Abmelden</button></div></div>;
+  if (!user) return <AuthScreen onAuthenticated={(result) => {
+    // Nach einer Anmeldung über das Formular stammt die Adresse womöglich noch von jemand anderem
+    // (z. B. Admin war zuletzt in der Nutzerverwaltung) – dann ohne Rechte-Meldung zur Startseite.
+    const link = parseDeepLink(window.location.pathname, window.location.search);
+    if (link.kind === "area" && !canOpenArea(result.user.role, link.area)) window.history.replaceState(null, "", "/");
+    setUser(result.user);
+  }} />;
 
   async function logout() {
     try { await authApi.logout(); } catch { /* Stateless logout remains local even if the request fails. */ }
+    // Die nächste Person beginnt auf der Startseite, nicht im Bereich der vorherigen Sitzung.
+    window.history.replaceState(null, "", "/");
     saveTracker.reset();
     clearAuthToken();
     setUser(null);
@@ -94,6 +110,31 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
     catalogs: []
   });
   const [sidebarSelection, setSidebarSelection] = useState<SidebarSelection | null>(null);
+  const selectionRef = useRef(sidebarSelection);
+  selectionRef.current = sidebarSelection;
+  /** #110: zählt hoch, wenn ein Auswahlwechsel abgebrochen wurde – der Editor zeigt dann wieder das Panel-Element. */
+  const [selectionResync, setSelectionResync] = useState(0);
+  const guardUnsaved = useUnsavedGuard();
+  /**
+   * #110: Auswahl wechseln, aber ungespeicherte Eingaben im Detail-Panel nicht stillschweigend verwerfen.
+   * `alongside` (z. B. Diagramm öffnen) läuft nur mit, wenn der Wechsel tatsächlich stattfindet.
+   */
+  const changeSelection = useCallback((next: SidebarSelection | null, alongside?: () => void) => {
+    const current = selectionRef.current;
+    const same = current === next || (!!current && !!next && current.kind === next.kind &&
+      ("id" in current ? current.id : null) === ("id" in next ? next.id : null));
+    const apply = () => {
+      alongside?.();
+      setSidebarSelection(next);
+    };
+    if (same) {
+      apply();
+      return;
+    }
+    void guardUnsaved(apply).then((changed) => {
+      if (!changed) setSelectionResync((count) => count + 1);
+    });
+  }, [guardUnsaved]);
   const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
   const [activeCatalogId, setActiveCatalogId] = useState<string | null>(null);
   const [workspaceView, setWorkspaceView] = useState<"diagrams" | "catalogs" | "metamodel" | "users" | "audit">("diagrams");
@@ -103,6 +144,41 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
   useWarnBeforeLeavingUnsaved(saveStatus);
 
   const activeDiagram = sidebarState.diagrams.find((d) => d.id === activeDiagramId) ?? null;
+  // #116: Schritte im Diagramm gehören zum offenen Diagramm – beim Wechseln oder Schließen werden sie verworfen.
+  // Ordner und Element-Änderungen bleiben rückgängig machbar.
+  useEffect(() => {
+    modelUndo.forgetMatching((target) => target.startsWith("diagram:"));
+  }, [activeDiagramId]);
+  useEffect(() => () => modelUndo.clear(), []);
+
+  /* ── #116: Rückgängig (Diagramm, Detail-Panel und Ordner im Navigationsbaum) ── */
+  const nextUndo = useNextUndo();
+  const [undoNotice, setUndoNotice] = useState<{ text: string; tone: "default" | "danger"; key: number } | null>(null);
+  const runUndo = useCallback(async () => {
+    if (!canWrite) return;
+    const outcome = await modelUndo.undo((update) => setSidebarState(update));
+    // Ein Konflikt ist gewollt abgefangen (nichts wird überschrieben) und wird hier erklärt –
+    // die allgemeine „Speichern fehlgeschlagen … überschreiben“-Meldung würde in die Irre führen.
+    if (outcome.status === "conflict") saveTracker.dismiss();
+    const message = undoMessage(outcome);
+    if (message) setUndoNotice({ ...message, key: Date.now() });
+  }, [canWrite]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isUndoShortcut(event) || event.defaultPrevented) return;
+      // In Textfeldern gilt das Rückgängig des Browsers; in Dialogen passiert nichts.
+      if (isTextEntryTarget(event.target) || document.querySelector('[role="alertdialog"], [role="dialog"]')) return;
+      event.preventDefault();
+      if (!event.repeat) void runUndo();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [runUndo]);
+  useEffect(() => {
+    if (!undoNotice) return;
+    const timer = window.setTimeout(() => setUndoNotice(null), undoNotice.tone === "danger" ? 9000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [undoNotice]);
   const activeCatalog = sidebarState.catalogs.find((c) => c.id === activeCatalogId) ?? null;
 
   /* ── REQ-12: Deep Links ──────────────────────────────────────────────────── */
@@ -147,6 +223,23 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       window.history.replaceState(null, "", "/");
       return;
     }
+    // #115: Hauptbereich oder Katalog aus der Adresse – nur, wenn die Rolle ihn sehen darf.
+    if (result.area || result.catalogId) {
+      setActiveDiagramId(null);
+      setFocusRequest(null);
+      setViewRequest(null);
+      setSidebarSelection(null);
+      const allowed = !!result.catalogId || (!!result.area && canOpenArea(user.role, result.area));
+      if (!allowed) {
+        setLinkMessage({ kind: "error", text: "Für diesen Bereich fehlen dir die Rechte. Du siehst jetzt die Diagrammübersicht." });
+        window.history.replaceState(null, "", "/");
+        return;
+      }
+      setLinkMessage(null);
+      if (result.catalogId) setActiveCatalogId(result.catalogId);
+      else if (result.area) setWorkspaceView(result.area);
+      return;
+    }
     setLinkMessage(result.notice ? { kind: "notice", text: result.notice } : null);
     const selection = result.focus ? { kind: result.focus.kind, id: result.focus.id } as SidebarSelection : null;
     if (result.diagramId) {
@@ -162,7 +255,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       setViewRequest(null);
     }
     setSidebarSelection(selection);
-  }, []);
+  }, [user.role]);
 
   // Start-Link auswerten, sobald die Daten da sind (auch nach dem Login: die Adresse bleibt erhalten).
   useEffect(() => {
@@ -171,12 +264,20 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
     setLinkReady(true);
   }, [applyLink, linkReady, loaded]);
 
-  // Zurück/Vorwärts im Browser führt wieder an die vorherige Stelle.
+  // Zurück/Vorwärts im Browser führt wieder an die vorherige Stelle – #110: ungespeicherte Eingaben im
+  // Detail-Panel werden vorher abgefragt. Bei „Abbrechen“ zeigt die Adresse wieder auf die bisherige Stelle.
+  const shownPathRef = useRef(window.location.pathname + window.location.search);
   useEffect(() => {
-    const onPop = () => applyLink(parseDeepLink(window.location.pathname, window.location.search));
+    const onPop = () => {
+      const target = window.location.pathname + window.location.search;
+      void guardUnsaved(() => applyLink(parseDeepLink(window.location.pathname, window.location.search))).then((moved) => {
+        if (moved) shownPathRef.current = target;
+        else window.history.pushState(null, "", shownPathRef.current);
+      });
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [applyLink]);
+  }, [applyLink, guardUnsaved]);
 
   const isInDiagram = (diagramId: string | null, selection: SidebarSelection | null): selection is { kind: "component" | "connection"; id: string } => {
     const diagram = sidebarState.diagrams.find((d) => d.id === diagramId);
@@ -196,22 +297,25 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         ...(isInDiagram(activeDiagram.id, sidebarSelection) ? { selectId: sidebarSelection.id } : {})
       };
     }
-    if (!activeCatalog && workspaceView === "diagrams" && (sidebarSelection?.kind === "component" || sidebarSelection?.kind === "connection")) {
+    // #115: Kataloge und alle Hauptbereiche haben eine eigene Adresse.
+    if (activeCatalog) return { kind: "catalog", id: activeCatalog.id };
+    if (workspaceView !== "diagrams") return { kind: "area", area: workspaceView };
+    if (sidebarSelection?.kind === "component" || sidebarSelection?.kind === "connection") {
       return { kind: sidebarSelection.kind, id: sidebarSelection.id };
     }
     return { kind: "home" };
   }
 
-  // Adresszeile mitführen: neuer Verlaufseintrag nur beim Wechsel des Diagramms, sonst ersetzen.
+  // Adresszeile mitführen: neuer Verlaufseintrag beim Wechsel des Orts (Diagramm, Bereich, Katalog), sonst ersetzen.
   const desiredPath = linkReady ? buildDeepLinkPath(currentLink()) : null;
   useEffect(() => {
     if (!desiredPath) return;
+    shownPathRef.current = desiredPath;
     const { pathname, search } = window.location;
     if (desiredPath === pathname + search) return;
-    const diagramOf = (link: DeepLink) => (link.kind === "diagram" ? link.diagramId : null);
     const [nextPath, nextQuery = ""] = desiredPath.split("?");
-    const switchesDiagram = diagramOf(parseDeepLink(pathname, search)) !== diagramOf(parseDeepLink(nextPath, nextQuery ? `?${nextQuery}` : ""));
-    if (switchesDiagram) window.history.pushState(null, "", desiredPath);
+    const switchesPlace = linkPlace(parseDeepLink(pathname, search)) !== linkPlace(parseDeepLink(nextPath, nextQuery ? `?${nextQuery}` : ""));
+    if (switchesPlace) window.history.pushState(null, "", desiredPath);
     else window.history.replaceState(null, "", desiredPath);
   }, [desiredPath]);
 
@@ -227,22 +331,27 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
   }
 
   function openCatalog(id: string) {
-    setActiveDiagramId(null);
-    setActiveCatalogId(id);
-    setWorkspaceView("diagrams");
     // #114: Elemente aus einem anderen Kontext nicht im Panel stehen lassen; der eigene Katalog bleibt gewählt.
-    setSidebarSelection((selection) => (selection?.kind === "catalog" && selection.id === id ? selection : null));
+    const selection = selectionRef.current;
+    changeSelection(selection?.kind === "catalog" && selection.id === id ? selection : null, () => {
+      setActiveDiagramId(null);
+      setActiveCatalogId(id);
+      setWorkspaceView("diagrams");
+    });
   }
 
   /** #114: Hauptbereich wechseln – Detail-Panel gehört zum alten Bereich und wird geleert. */
   function switchArea(view: typeof workspaceView) {
-    setActiveDiagramId(null);
-    setActiveCatalogId(null);
-    setWorkspaceView(view);
-    setSidebarSelection((selection) => selectionAfterContextChange(selection, { kind: "area" }));
+    changeSelection(selectionAfterContextChange(selectionRef.current, { kind: "area" }), () => {
+      setActiveDiagramId(null);
+      setActiveCatalogId(null);
+      setWorkspaceView(view);
+    });
   }
 
   async function createCatalog() {
+    // #110: erst nach Speichern/Verwerfen offener Eingaben anlegen – sonst entstünde ein Katalog, der nicht geöffnet wird.
+    if (!await guardUnsaved(() => undefined)) return;
     const created = await sidebarApi.createCatalog({ name: "Neuer Katalog", kind: "elements", columns: ["type", "description"] });
     setSidebarState((s) => ({ ...s, catalogs: [...s.catalogs, created] }));
     setSidebarSelection({ kind: "catalog", id: created.id });
@@ -251,17 +360,33 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
 
   function openDiagram(id: string, known?: { viewpointId?: string }) {
     const diagram = known ?? sidebarState.diagrams.find((d) => d.id === id);
-    setActiveCatalogId(null);
-    setActiveDiagramId(id);
-    setWorkspaceView("diagrams");
     // #114: Nur behalten, was im geöffneten Diagramm wirklich vorkommt.
     const target = sidebarState.diagrams.find((d) => d.id === id);
-    setSidebarSelection((selection) => selectionAfterContextChange(selection, { kind: "diagram", diagram: target }));
-    // Normales Öffnen: keine Link-Aufträge eines früheren Links wiederverwenden.
-    setFocusRequest(null);
-    setViewRequest(null);
-    setCurrentFilterId(diagram?.viewpointId ?? "");
-    setLinkMessage(null);
+    changeSelection(selectionAfterContextChange(selectionRef.current, { kind: "diagram", diagram: target }), () => {
+      setActiveCatalogId(null);
+      setActiveDiagramId(id);
+      setWorkspaceView("diagrams");
+      // Normales Öffnen: keine Link-Aufträge eines früheren Links wiederverwenden.
+      setFocusRequest(null);
+      setViewRequest(null);
+      setCurrentFilterId(diagram?.viewpointId ?? "");
+      setLinkMessage(null);
+    });
+  }
+
+
+  /** Aus dem Detail-Panel ein Diagramm öffnen: das Panel schließt sich dabei. */
+  function openDiagramFromPanel(id: string) {
+    const diagram = sidebarState.diagrams.find((d) => d.id === id);
+    changeSelection(null, () => {
+      setActiveCatalogId(null);
+      setActiveDiagramId(id);
+      setWorkspaceView("diagrams");
+      setFocusRequest(null);
+      setViewRequest(null);
+      setCurrentFilterId(diagram?.viewpointId ?? "");
+      setLinkMessage(null);
+    });
   }
 
   // #113: the name is asked for first, so no „Neues Diagramm“ placeholder is ever stored.
@@ -328,6 +453,19 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
           </nav>
         )}
         <div className="account-menu">
+          {canWrite && (
+            // #116: global – macht den letzten Schritt rückgängig, egal ob im Diagramm, im Detail-Panel oder in den Ordnern.
+            <button
+              type="button"
+              className="global-undo-btn"
+              onClick={() => void runUndo()}
+              disabled={!nextUndo}
+              title={nextUndo ? `Rückgängig: ${nextUndo.label} (${UNDO_SHORTCUT})` : "Nichts rückgängig zu machen"}
+              aria-label={nextUndo ? `Rückgängig: ${nextUndo.label}` : "Rückgängig – nichts rückgängig zu machen"}
+            >
+              <Undo2 size={16} aria-hidden="true" /> Rückgängig
+            </button>
+          )}
           <span className="account-identity"><strong>{user.name ?? user.email}</strong><small>{user.companyName}</small></span>
           <details className="account-role-info">
             <summary>{ROLE_LABELS[user.role]}</summary>
@@ -345,12 +483,14 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         <ResizablePanel side="left" storageKey="eam.panel.sidebar" defaultWidth={240} minWidth={180} maxWidth={520} label="Navigationsbaum">
         <Sidebar
           selection={sidebarSelection}
-          onSelect={(next) => setSidebarSelection((prev) => {
-            if (!next || !prev) return next;
-            if (prev.kind !== next.kind) return next;
-            if ('id' in prev && 'id' in next) return prev.id === next.id ? null : next;
-            return null;
-          })}
+          onSelect={(next) => {
+            const prev = selectionRef.current;
+            // Erneuter Klick auf das gewählte Element schließt das Panel.
+            const toggled = !next || !prev || prev.kind !== next.kind ? next
+              : 'id' in prev && 'id' in next ? (prev.id === next.id ? null : next)
+              : null;
+            changeSelection(toggled);
+          }}
           sidebarState={sidebarState}
           onStateChange={setSidebarState}
           onOpenDiagram={openDiagram}
@@ -396,8 +536,9 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
                 setSidebarState((s) => removeComponentFromState(s, id));
                 setSidebarSelection((selection) => (selection?.kind === "component" && selection.id === id ? null : selection));
               }}
-              onSelectComponent={(id) => setSidebarSelection({ kind: "component", id })}
-              onSelectConnection={(id) => setSidebarSelection({ kind: "connection", id })}
+              onSelectComponent={(id) => changeSelection({ kind: "component", id })}
+              onSelectConnection={(id) => changeSelection({ kind: "connection", id })}
+              selectionResync={selectionResync}
               onClose={() => setActiveDiagramId(null)}
               focusRequest={focusRequest}
               viewRequest={viewRequest}
@@ -411,7 +552,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
               sidebarState={sidebarState}
               onStateChange={setSidebarState}
               selection={sidebarSelection}
-              onSelect={setSidebarSelection}
+              onSelect={(next) => changeSelection(next)}
               onClose={() => { setActiveCatalogId(null); setWorkspaceView("catalogs"); }}
             />
           ) : workspaceView === "catalogs" ? (
@@ -456,10 +597,10 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
               selection={sidebarSelection}
               sidebarState={sidebarState}
               onStateChange={setSidebarState}
-              onSelect={setSidebarSelection}
-              onOpenDiagram={(id) => { openDiagram(id); setSidebarSelection(null); }}
+              onSelect={(next) => changeSelection(next)}
+              onOpenDiagram={(id) => openDiagramFromPanel(id)}
               onOpenCatalog={openCatalog}
-              onClose={() => setSidebarSelection(null)}
+              onClose={() => changeSelection(null)}
               linkFor={linkForSelection}
             />
           </div>
@@ -467,6 +608,13 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         )}
       </div>
       <SaveFailureBanner status={saveStatus} onDiscarded={reloadStoredState} />
+      {undoNotice && (
+        <div key={undoNotice.key} className={`undo-toast${undoNotice.tone === "danger" ? " undo-toast--danger" : ""}`} role="status">
+          {undoNotice.tone === "danger" ? <AlertTriangle size={16} aria-hidden="true" /> : <Undo2 size={16} aria-hidden="true" />}
+          <span>{undoNotice.text}</span>
+          <button type="button" className="sb-close-btn" onClick={() => setUndoNotice(null)} aria-label="Meldung schließen"><X size={14} /></button>
+        </div>
+      )}
     </div>
   );
 }

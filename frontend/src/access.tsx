@@ -19,3 +19,11 @@ export function useAccess() {
     canReadAudit: permits(role, "audit:read")
   };
 }
+
+/** #115: Darf die Rolle diesen Hauptbereich öffnen? (Kataloge sehen alle, die übrigen brauchen ihr Recht.) */
+export function canOpenArea(role: Role | null, area: "catalogs" | "metamodel" | "users" | "audit"): boolean {
+  if (area === "metamodel") return permits(role, "metamodel:write");
+  if (area === "users") return permits(role, "users:manage");
+  if (area === "audit") return permits(role, "audit:read");
+  return role !== null;
+}
