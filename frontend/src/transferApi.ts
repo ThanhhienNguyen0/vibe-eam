@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, getAuthToken, handleAuthStatus } from "./authApi";
+import { ApiError, apiRequest, CSRF_HEADERS, handleAuthStatus } from "./authApi";
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "/api/sidebar";
 
@@ -96,10 +96,9 @@ function fileNameFrom(response: Response, fallback: string): string {
   return /filename="([^"]+)"/.exec(header)?.[1] ?? fallback;
 }
 
-/** Fetches a file with the bearer token and hands it to the browser as a download. */
+/** Fetches a file with the session cookie (#131) and hands it to the browser as a download. */
 async function download(url: string, fallbackName: string): Promise<void> {
-  const token = getAuthToken();
-  const response = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const response = await fetch(url, { credentials: "same-origin", headers: { ...CSRF_HEADERS } });
   if (!response.ok) throw await errorFrom(response);
   const blob = await response.blob();
   const link = document.createElement("a");
@@ -113,11 +112,11 @@ async function download(url: string, fallbackName: string): Promise<void> {
 }
 
 async function upload(path: string, file: File): Promise<ImportPreview> {
-  const token = getAuthToken();
   const separator = path.includes("?") ? "&" : "?";
   const response = await fetch(`${BASE}${path}${separator}fileName=${encodeURIComponent(file.name)}`, {
     method: "POST",
-    headers: { "Content-Type": "application/octet-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/octet-stream", ...CSRF_HEADERS },
     body: file
   });
   if (!response.ok) throw await errorFrom(response);

@@ -12,7 +12,7 @@ const crud = (path: string, permission: Permission): RoutePolicy[] => [
 export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("GET", "/api/health", "public"),
   route("POST", "/api/auth/register", "public"), route("POST", "/api/auth/login", "public"),
-  route("GET", "/api/auth/me", "read"), route("POST", "/api/auth/logout", "read"),
+  route("GET", "/api/auth/me", "read"), route("POST", "/api/auth/logout", "public"),
   route("GET", "/api/users", "users:manage"), route("POST", "/api/users", "users:manage"),
   route("PATCH", "/api/users/:id/role", "users:manage"),
   route("GET", "/api/sidebar", "read"),

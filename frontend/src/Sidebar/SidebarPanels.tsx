@@ -228,7 +228,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
   if (selection.kind === "connectionRules") {
     return (
       <DetailWrapper title="Connection Rules" onClose={onClose}>
-        <p className="muted">Connection Rules sind die fachliche Quelle fuer erlaubte Source-Type / Relation / Target-Type Kombinationen.</p>
+        <p className="muted">Connection Rules sind die fachliche Quelle für erlaubte Source-Type / Relation / Target-Type Kombinationen.</p>
         <div className="sb-instance-list">
           {connectionRules.map((rule) => {
             const source = componentTypes.find((type) => type.id === rule.sourceComponentTypeId);
@@ -271,7 +271,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
   if (selection.kind === "viewpoints") {
     return (
       <DetailWrapper title="Viewpoints" onClose={onClose}>
-        <p className="muted">Stakeholder-Sichten definieren erlaubte und verpflichtende Typen fuer Diagramme.</p>
+        <p className="muted">Stakeholder-Sichten definieren erlaubte und verpflichtende Typen für Diagramme.</p>
         <div className="sb-type-grid">
           {viewpoints.map((vp) => (
             <div key={vp.id} className="sb-type-card" onClick={() => onSelect({ kind: "viewpoint", id: vp.id })}>
@@ -881,8 +881,8 @@ function ConnectionTypeEditor({
           </label>
         ))}
       </div>
-      <h3>Pflichtregeln fuer Quellen</h3>
-      <p className="muted sb-custom-hint">Wenn ein Diagramm einen dieser Quelltypen enthaelt, kann diese Verbindung als Pflichtregel geprueft werden.</p>
+      <h3>Pflichtregeln für Quellen</h3>
+      <p className="muted sb-custom-hint">Wenn ein Diagramm einen dieser Quelltypen enthält, kann diese Verbindung als Pflichtregel geprüft werden.</p>
       <div className="sb-check-list">
         {componentTypes.map((t) => (
           <label key={t.id} className="sb-check-row">
@@ -892,7 +892,7 @@ function ConnectionTypeEditor({
           </label>
         ))}
       </div>
-      <h3>Pflichtregeln fuer Ziele</h3>
+      <h3>Pflichtregeln für Ziele</h3>
       <div className="sb-check-list">
         {componentTypes.map((t) => (
           <label key={t.id} className="sb-check-row">

@@ -169,3 +169,54 @@ describe("application authentication", () => {
     }
   });
 });
+
+describe("#131 browser session in an httpOnly cookie", () => {
+  const cookieOf = (response: request.Response) => String(response.headers["set-cookie"] ?? "");
+
+  it("sets a httpOnly, SameSite=Strict session cookie on login and register", async () => {
+    const app = createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() });
+    const registered = await register(app);
+    expect(cookieOf(registered)).toMatch(/^eam_session=[^;]+; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=28800/);
+    const login = await request(app).post("/api/auth/login").send({ email: "user@example.com", password: "correct horse battery staple" });
+    expect(cookieOf(login)).toContain("HttpOnly");
+    // Lokal über http: kein Secure-Flag, damit die Anmeldung auf localhost funktioniert.
+    expect(cookieOf(login)).not.toContain("Secure");
+  });
+
+  it("authenticates with the cookie alone, without a token in the browser", async () => {
+    const app = createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() });
+    const session = cookieOf(await register(app)).split(";")[0];
+    const me = await request(app).get("/api/auth/me").set("Cookie", session);
+    expect(me.status).toBe(200);
+    expect(me.body.email).toBe("user@example.com");
+  });
+
+  it("rejects writing requests with the cookie but without the CSRF header", async () => {
+    const app = createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() });
+    const session = cookieOf(await register(app)).split(";")[0];
+    const forged = await request(app).post("/api/sidebar/components").set("Cookie", session).send({ name: "Fremd" });
+    expect(forged.status).toBe(403);
+    expect(forged.body.error).toContain("CSRF");
+    const ownApp = await request(app).post("/api/sidebar/components").set("Cookie", session).set("X-EAM-CSRF", "1").send({});
+    expect(ownApp.body.error ?? "").not.toContain("CSRF");
+  });
+
+  it("keeps the bearer token for scripts (no CSRF header needed)", async () => {
+    const app = createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() });
+    const { token } = (await register(app)).body as { token: string };
+    const me = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${token}`);
+    expect(me.status).toBe(200);
+  });
+
+  it("clears the cookie on logout, even when the session already expired", async () => {
+    const app = createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() });
+    const logout = await request(app).post("/api/auth/logout").set("Cookie", "eam_session=expired-or-invalid");
+    expect(logout.status).toBe(204);
+    expect(cookieOf(logout)).toMatch(/^eam_session=; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=0/);
+  });
+
+  it("does not reveal the server technology", async () => {
+    const response = await request(createApp({ jwtSecret: SECRET, authRepository: new MemoryAuthRepository() })).get("/api/health");
+    expect(response.headers["x-powered-by"]).toBeUndefined();
+  });
+});

@@ -1545,6 +1545,12 @@ function DiagramEditorInner({
       const typeId = e.dataTransfer.getData(COMPONENT_TYPE_DRAG_MIME);
       if (typeId) {
         e.preventDefault();
+        // Nicht erlaubter Typ: sofort erklären, statt erst nach dem Ausfüllen des Dialogs (Meldung lag dahinter).
+        if (activeViewpoint && activeVisibleTypeIds && !activeVisibleTypeIds.has(typeId)) {
+          const type = componentTypes.find((item) => item.id === typeId);
+          setError(`${type?.name ?? "Dieser Komponententyp"} ist in der Ansicht „${activeViewpoint.name}“ nicht erlaubt.`);
+          return;
+        }
         setPendingCreate({ typeId, position });
         return;
       }
@@ -1561,6 +1567,8 @@ function DiagramEditorInner({
     const { typeId, position } = pendingCreate;
     if (activeViewpoint && activeVisibleTypeIds && !activeVisibleTypeIds.has(typeId)) {
       const type = componentTypes.find((item) => item.id === typeId);
+      // Dialog schließen, damit die Meldung nicht verdeckt hinter ihm liegt.
+      setPendingCreate(null);
       setError(`${type?.name ?? "Dieser Komponententyp"} ist in der Ansicht „${activeViewpoint.name}“ nicht erlaubt.`);
       return;
     }
@@ -1695,7 +1703,7 @@ function DiagramEditorInner({
       );
       setPendingAdd(null);
     } catch (err) {
-      setPendingAddError(err instanceof Error ? err.message : "Auswahl konnte nicht hinzugefuegt werden.");
+      setPendingAddError(err instanceof Error ? err.message : "Auswahl konnte nicht hinzugefügt werden.");
     } finally {
       setPendingAddSaving(false);
     }
@@ -1709,7 +1717,7 @@ function DiagramEditorInner({
       await doAdd(pendingAdd.compId, [], [], pendingAdd.position);
       setPendingAdd(null);
     } catch (err) {
-      setPendingAddError(err instanceof Error ? err.message : "Komponente konnte nicht hinzugefuegt werden.");
+      setPendingAddError(err instanceof Error ? err.message : "Komponente konnte nicht hinzugefügt werden.");
     } finally {
       setPendingAddSaving(false);
     }
@@ -1736,7 +1744,7 @@ function DiagramEditorInner({
       setError("");
     } catch (err) {
       if (run !== validationRunRef.current) return;
-      setError(err instanceof Error ? err.message : "Diagrammvalidierung konnte nicht ausgefuehrt werden.");
+      setError(err instanceof Error ? err.message : "Diagrammvalidierung konnte nicht ausgeführt werden.");
     }
   }
 

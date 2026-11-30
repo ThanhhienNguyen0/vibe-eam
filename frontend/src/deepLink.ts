@@ -8,14 +8,23 @@
  *   /diagram/:id?view=all            … ausdrücklich ohne Filter („Alle Inhalte“), auch wenn das
  *                                    Diagramm eine gespeicherte Standard-Ansicht hat
  *   /component/:id, /connection/:id  Eigenschaften eines Elements ohne Diagramm-Kontext
+ *   /catalogs, /metamodel, /users, /audit   #115: Hauptbereiche (Kataloge, Metamodell, Nutzerverwaltung, Protokoll)
+ *   /catalog/:id                     #115: einen Katalog öffnen
  *
  * Alles hier ist rein (ohne DOM) und daher direkt testbar.
  */
 import { projectDiagramToViewpoint } from "./Sidebar/metamodelRules";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 
+/** #115: Hauptbereiche mit eigener Adresse (Diagramme sind die Startseite „/“). */
+export const AREAS = ["catalogs", "metamodel", "users", "audit"] as const;
+export type Area = (typeof AREAS)[number];
+const isArea = (value: string): value is Area => (AREAS as readonly string[]).includes(value);
+
 export type DeepLink =
   | { kind: "home" }
+  | { kind: "area"; area: Area }
+  | { kind: "catalog"; id: string }
   | { kind: "diagram"; diagramId: string; selectId?: string; viewId?: string }
   | { kind: "component"; id: string }
   | { kind: "connection"; id: string }
@@ -48,7 +57,9 @@ export function parseDeepLink(pathname: string, search = ""): DeepLink {
   if (parts.length === 0) return { kind: "home" };
   const params = new URLSearchParams(search);
   const [section, id, ...rest] = parts;
+  if (parts.length === 1) return isArea(section) ? { kind: "area", area: section } : { kind: "invalid", path: pathname };
   if (!id || rest.length > 0) return { kind: "invalid", path: pathname };
+  if (section === "catalog") return { kind: "catalog", id };
   if (section === "diagram") {
     const selectId = params.get("select")?.trim() || undefined;
     const viewId = params.get("view")?.trim() || undefined;
@@ -71,7 +82,10 @@ export function buildDeepLinkPath(link: DeepLink): string {
     }
     case "component":
     case "connection":
+    case "catalog":
       return `/${link.kind}/${encodeURIComponent(link.id)}`;
+    case "area":
+      return `/${link.area}`;
     default:
       return "/";
   }
@@ -97,6 +111,10 @@ export interface DeepLinkResolution {
   error?: string;
   /** Der Link funktioniert, aber nicht ganz wie gedacht (z. B. Element nicht mehr im Diagramm). */
   notice?: string;
+  /** #115: zu öffnender Hauptbereich. */
+  area?: Area;
+  /** #115: zu öffnender Katalog. */
+  catalogId?: string;
 }
 
 const NOT_FOUND_HINT = "Vielleicht wurde es gelöscht, oder der Link gehört zu einem anderen Unternehmen.";
@@ -119,6 +137,12 @@ function findElement(state: SidebarState, id: string): { target: FocusTarget; na
  */
 export function resolveDeepLink(link: DeepLink, state: SidebarState): DeepLinkResolution {
   if (link.kind === "home") return {};
+  if (link.kind === "area") return { area: link.area };
+  if (link.kind === "catalog") {
+    return state.catalogs.some((catalog) => catalog.id === link.id)
+      ? { catalogId: link.id }
+      : { error: `Der verlinkte Katalog gibt es nicht (mehr). ${NOT_FOUND_HINT}` };
+  }
   if (link.kind === "invalid") {
     return { error: "Diese Adresse kennt die App nicht. Prüfe den Link oder öffne ein Diagramm aus der Übersicht." };
   }
@@ -175,4 +199,18 @@ function isVisibleInView(diagramId: string, target: FocusTarget, state: SidebarS
   if (!diagram) return false;
   const projected = projectDiagramToViewpoint(diagram, state, viewId);
   return target.kind === "component" ? projected.componentIds.includes(target.id) : projected.connectionIds.includes(target.id);
+}
+
+/**
+ * #115: Welcher „Ort“ der App ein Link ist. Wechselt der Ort (Bereich, Katalog, Diagramm), entsteht ein
+ * neuer Eintrag im Browserverlauf – so führt „Zurück“ an die vorherige Stelle statt aus der App heraus.
+ * Eine andere Auswahl am selben Ort ersetzt nur die Adresse.
+ */
+export function linkPlace(link: DeepLink): string {
+  switch (link.kind) {
+    case "diagram": return `diagram:${link.diagramId}`;
+    case "catalog": return `catalog:${link.id}`;
+    case "area": return `area:${link.area}`;
+    default: return "home";
+  }
 }

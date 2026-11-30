@@ -55,6 +55,8 @@ function parseIfMatch(value: string | undefined, allowZero = false): number {
 
 export function createApp(options: AppOptions): express.Express {
   const app = express();
+  // #132: keine Server-Technik nach außen verraten (auch ohne nginx davor, z. B. lokal auf :4000).
+  app.disable("x-powered-by");
   // Every documented public path has exactly one Nginx hop, which overwrites X-Forwarded-For.
   app.set("trust proxy", 1);
   const corsOrigin = process.env.CORS_ORIGIN?.trim();

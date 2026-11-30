@@ -4,6 +4,7 @@ import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollTe
 import {
   absoluteLink,
   buildDeepLinkPath,
+  linkPlace,
   filterIdFromView,
   parseDeepLink,
   resolveDeepLink,
@@ -20,8 +21,8 @@ import CreateElementDialog from "./Sidebar/CreateElementDialog";
 import MetamodelView from "./MetamodelView";
 import { sidebarApi } from "./Sidebar/sidebarApi";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
-import { authApi, clearAuthToken, getAuthToken, setAuthToken, type AuthUser } from "./authApi";
-import { AccessContext, ROLE_DESCRIPTIONS, ROLE_LABELS, useAccess } from "./access";
+import { ApiError, authApi, clearAuthToken, type AuthUser } from "./authApi";
+import { AccessContext, canOpenArea, ROLE_DESCRIPTIONS, ROLE_LABELS, useAccess } from "./access";
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
@@ -41,11 +42,12 @@ export default function App() {
     // #117: unsaved writes of this login must never be re-sent under another login.
     const unauthorized = () => { saveTracker.reset(); clearAuthToken(); setUser(null); setCheckingAuth(false); };
     window.addEventListener("eam:unauthorized", unauthorized);
-    if (!getAuthToken()) {
-      setCheckingAuth(false);
-    } else {
-      authApi.me().then(setUser).catch((e) => setAuthError(e.message)).finally(() => setCheckingAuth(false));
-    }
+    // #131: altes Token aus dem localStorage entfernen; die Sitzung prüft der Server anhand des Cookies.
+    clearAuthToken();
+    authApi.me()
+      .then(setUser)
+      .catch((e) => { if (!(e instanceof ApiError && e.status === 401)) setAuthError(e.message); })
+      .finally(() => setCheckingAuth(false));
     return () => window.removeEventListener("eam:unauthorized", unauthorized);
   }, []);
 
@@ -53,19 +55,29 @@ export default function App() {
     void authApi.me().then((current) => { setUser(current); setAuthError(""); }).catch((e) => setAuthError(e.message));
   }
 
+  const loggedInRef = useRef(false);
+  loggedInRef.current = user !== null;
   useEffect(() => {
-    const refresh = () => { if (getAuthToken()) refreshUser(); };
+    const refresh = () => { if (loggedInRef.current) refreshUser(); };
     window.addEventListener("focus", refresh);
     window.addEventListener("eam:forbidden", refresh);
     return () => { window.removeEventListener("focus", refresh); window.removeEventListener("eam:forbidden", refresh); };
   }, []);
 
   if (checkingAuth) return <div className="auth-shell"><div className="auth-card">Anmeldung wird geprüft …</div></div>;
-  if (!user && getAuthToken() && authError) return <div className="auth-shell"><div className="auth-card" role="alert">{authError}<button onClick={refreshUser}>Erneut prüfen</button><button onClick={() => { clearAuthToken(); setAuthError(""); }}>Abmelden</button></div></div>;
-  if (!user) return <AuthScreen onAuthenticated={(result) => { setAuthToken(result.token); setUser(result.user); }} />;
+  if (!user && authError) return <div className="auth-shell"><div className="auth-card" role="alert">{authError}<button onClick={refreshUser}>Erneut prüfen</button><button onClick={() => { void authApi.logout().catch(() => undefined); setAuthError(""); }}>Abmelden</button></div></div>;
+  if (!user) return <AuthScreen onAuthenticated={(result) => {
+    // Nach einer Anmeldung über das Formular stammt die Adresse womöglich noch von jemand anderem
+    // (z. B. Admin war zuletzt in der Nutzerverwaltung) – dann ohne Rechte-Meldung zur Startseite.
+    const link = parseDeepLink(window.location.pathname, window.location.search);
+    if (link.kind === "area" && !canOpenArea(result.user.role, link.area)) window.history.replaceState(null, "", "/");
+    setUser(result.user);
+  }} />;
 
   async function logout() {
     try { await authApi.logout(); } catch { /* Stateless logout remains local even if the request fails. */ }
+    // Die nächste Person beginnt auf der Startseite, nicht im Bereich der vorherigen Sitzung.
+    window.history.replaceState(null, "", "/");
     saveTracker.reset();
     clearAuthToken();
     setUser(null);
@@ -211,6 +223,23 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       window.history.replaceState(null, "", "/");
       return;
     }
+    // #115: Hauptbereich oder Katalog aus der Adresse – nur, wenn die Rolle ihn sehen darf.
+    if (result.area || result.catalogId) {
+      setActiveDiagramId(null);
+      setFocusRequest(null);
+      setViewRequest(null);
+      setSidebarSelection(null);
+      const allowed = !!result.catalogId || (!!result.area && canOpenArea(user.role, result.area));
+      if (!allowed) {
+        setLinkMessage({ kind: "error", text: "Für diesen Bereich fehlen dir die Rechte. Du siehst jetzt die Diagrammübersicht." });
+        window.history.replaceState(null, "", "/");
+        return;
+      }
+      setLinkMessage(null);
+      if (result.catalogId) setActiveCatalogId(result.catalogId);
+      else if (result.area) setWorkspaceView(result.area);
+      return;
+    }
     setLinkMessage(result.notice ? { kind: "notice", text: result.notice } : null);
     const selection = result.focus ? { kind: result.focus.kind, id: result.focus.id } as SidebarSelection : null;
     if (result.diagramId) {
@@ -226,7 +255,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       setViewRequest(null);
     }
     setSidebarSelection(selection);
-  }, []);
+  }, [user.role]);
 
   // Start-Link auswerten, sobald die Daten da sind (auch nach dem Login: die Adresse bleibt erhalten).
   useEffect(() => {
@@ -235,12 +264,20 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
     setLinkReady(true);
   }, [applyLink, linkReady, loaded]);
 
-  // Zurück/Vorwärts im Browser führt wieder an die vorherige Stelle.
+  // Zurück/Vorwärts im Browser führt wieder an die vorherige Stelle – #110: ungespeicherte Eingaben im
+  // Detail-Panel werden vorher abgefragt. Bei „Abbrechen“ zeigt die Adresse wieder auf die bisherige Stelle.
+  const shownPathRef = useRef(window.location.pathname + window.location.search);
   useEffect(() => {
-    const onPop = () => applyLink(parseDeepLink(window.location.pathname, window.location.search));
+    const onPop = () => {
+      const target = window.location.pathname + window.location.search;
+      void guardUnsaved(() => applyLink(parseDeepLink(window.location.pathname, window.location.search))).then((moved) => {
+        if (moved) shownPathRef.current = target;
+        else window.history.pushState(null, "", shownPathRef.current);
+      });
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [applyLink]);
+  }, [applyLink, guardUnsaved]);
 
   const isInDiagram = (diagramId: string | null, selection: SidebarSelection | null): selection is { kind: "component" | "connection"; id: string } => {
     const diagram = sidebarState.diagrams.find((d) => d.id === diagramId);
@@ -260,22 +297,25 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
         ...(isInDiagram(activeDiagram.id, sidebarSelection) ? { selectId: sidebarSelection.id } : {})
       };
     }
-    if (!activeCatalog && workspaceView === "diagrams" && (sidebarSelection?.kind === "component" || sidebarSelection?.kind === "connection")) {
+    // #115: Kataloge und alle Hauptbereiche haben eine eigene Adresse.
+    if (activeCatalog) return { kind: "catalog", id: activeCatalog.id };
+    if (workspaceView !== "diagrams") return { kind: "area", area: workspaceView };
+    if (sidebarSelection?.kind === "component" || sidebarSelection?.kind === "connection") {
       return { kind: sidebarSelection.kind, id: sidebarSelection.id };
     }
     return { kind: "home" };
   }
 
-  // Adresszeile mitführen: neuer Verlaufseintrag nur beim Wechsel des Diagramms, sonst ersetzen.
+  // Adresszeile mitführen: neuer Verlaufseintrag beim Wechsel des Orts (Diagramm, Bereich, Katalog), sonst ersetzen.
   const desiredPath = linkReady ? buildDeepLinkPath(currentLink()) : null;
   useEffect(() => {
     if (!desiredPath) return;
+    shownPathRef.current = desiredPath;
     const { pathname, search } = window.location;
     if (desiredPath === pathname + search) return;
-    const diagramOf = (link: DeepLink) => (link.kind === "diagram" ? link.diagramId : null);
     const [nextPath, nextQuery = ""] = desiredPath.split("?");
-    const switchesDiagram = diagramOf(parseDeepLink(pathname, search)) !== diagramOf(parseDeepLink(nextPath, nextQuery ? `?${nextQuery}` : ""));
-    if (switchesDiagram) window.history.pushState(null, "", desiredPath);
+    const switchesPlace = linkPlace(parseDeepLink(pathname, search)) !== linkPlace(parseDeepLink(nextPath, nextQuery ? `?${nextQuery}` : ""));
+    if (switchesPlace) window.history.pushState(null, "", desiredPath);
     else window.history.replaceState(null, "", desiredPath);
   }, [desiredPath]);
 
