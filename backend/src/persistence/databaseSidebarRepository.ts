@@ -1001,6 +1001,28 @@ export class PrismaSidebarStateRepository implements SidebarStateRepository {
     })) ?? { id, version: expectedVersion });
   }
 
+  /**
+   * #152 „Eigene löschen“: Hat diese Person das Element angelegt? Quelle ist das append-only Audit-Protokoll
+   * (Anlegen über UI, API oder Import) – nicht änderbar und rückwirkend für Bestandsdaten gültig.
+   */
+  async wasCreatedBy(companyId: string, userId: string, entityType: string, entityId: string): Promise<boolean> {
+    const entry = await this.prisma.auditLogEntry.findFirst({
+      where: { companyId, entityType, entityId, action: "create", userId },
+      select: { id: true }
+    });
+    return entry !== null;
+  }
+
+  /** IDs aller Komponenten, Verbindungen, Diagramme und Kataloge, die diese Person angelegt hat. */
+  async createdIdsBy(companyId: string, userId: string): Promise<string[]> {
+    const rows = await this.prisma.auditLogEntry.findMany({
+      where: { companyId, userId, action: "create", entityType: { in: ["component", "connection", "diagram", "catalog"] }, entityId: { not: null } },
+      select: { entityId: true },
+      distinct: ["entityId"]
+    });
+    return rows.map((row) => row.entityId!).filter(Boolean);
+  }
+
   /** Folders of the navigation tree; an empty tree until the company created its first folder. */
   async readFolderTree(companyId: string): Promise<FolderTree> {
     const company = await this.prisma.company.findUnique({ where: { id: companyId }, select: { folderTree: true, folderTreeVersion: true } });

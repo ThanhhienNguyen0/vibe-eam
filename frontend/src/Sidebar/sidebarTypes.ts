@@ -281,4 +281,6 @@ export interface SidebarState {
   catalogs: Catalog[];
   /** Eigene Ordner im Navigationsbaum (wird separat geladen). */
   folderTree?: FolderTree;
+  /** #152: IDs der Elemente, die die angemeldete Person angelegt hat (wird separat geladen). */
+  ownedIds?: string[];
 }

@@ -6,7 +6,7 @@ import { Role as DatabaseRole } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../server.js";
 import type { AuthRepository, StoredUser, UserRepository } from "./authTypes.js";
-import { permits, ROLES } from "./policy.js";
+import { grantSet, isRole, meets, ROLES, SYSTEM_ROLE_GRANTS, type Requirement } from "./policy.js";
 import { ROUTE_POLICIES, resolvePolicy } from "./routePolicies.js";
 
 vi.mock("../Sidebar/sidebarStore.js", async (original) => ({
@@ -25,7 +25,7 @@ function fixture() {
     createCompanyUser: vi.fn(), findUserByEmail: vi.fn(),
     findUserById: async (id) => users.find((user) => user.id === id) ?? null
   };
-  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn() };
+  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn(), listRoles: vi.fn(async () => []), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn() };
   const app = createApp({ jwtSecret: secret, authRepository: repository, userRepository: administration });
   return { users, repository, app };
 }
@@ -40,6 +40,9 @@ describe("RBAC policy and HTTP enforcement", () => {
     expect((await request(app).get("/api/sidebar/components").set("Authorization", bearer)).status).toBe(200);
     const architecture = await request(app).post("/api/sidebar/components").set("Authorization", bearer).send({ name: "Component", componentTypeId: "type" });
     expect(architecture.status).toBe(role === "Viewer" ? 403 : 201);
+    // #152: Löschen-Routen stehen jedem offen, der „Löschen“ oder „Eigene löschen“ hat (Feinprüfung im Handler).
+    const removal = await request(app).delete("/api/sidebar/components/unknown").set("Authorization", bearer).set("If-Match", "1");
+    expect(removal.status === 403).toBe(role === "Viewer");
     const metamodel = await request(app).post("/api/sidebar/component-types").set("Authorization", bearer).send({ name: "Type", color: "#fff", icon: "app" });
     expect(metamodel.status).toBe(role === "Admin" ? 201 : 403);
     expect((await request(app).get("/api/users").set("Authorization", bearer)).status).toBe(role === "Admin" ? 200 : 403);
@@ -54,8 +57,11 @@ describe("RBAC policy and HTTP enforcement", () => {
       if (policy.method !== "GET" && policy.path !== "/api/auth/logout") {
         expect((await request(app)[method](url).set("Authorization", `Bearer ${token("Viewer")}`).send({})).status, `${policy.method} ${url}`).toBe(403);
       }
-      if (policy.permission === "metamodel:write" || policy.permission === "users:manage") {
-        expect((await request(app)[method](url).set("Authorization", `Bearer ${token("Architect")}`).send({})).status).toBe(403);
+      // #152: Jede Systemrolle wird an jeder Route genau nach ihrer Rechteliste abgewiesen.
+      for (const role of ["Architect", "Modeler"] as const) {
+        if (!meets(grantSet(SYSTEM_ROLE_GRANTS[role]), policy.permission)) {
+          expect((await request(app)[method](url).set("Authorization", `Bearer ${token(role)}`).send({})).status, `${role} ${policy.method} ${url}`).toBe(403);
+        }
       }
     }
   });
@@ -74,7 +80,7 @@ describe("RBAC policy and HTTP enforcement", () => {
     const { app, users } = fixture();
     Object.assign(users[0], { role });
     expect((await request(app).get("/api/auth/me").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(403);
-    expect(permits(role, "read")).toBe(false);
+    expect(isRole(role)).toBe(false);
   });
 
   it("distinguishes invalid authentication, forbidden actions, policy errors and backend failures", async () => {
@@ -82,8 +88,8 @@ describe("RBAC policy and HTTP enforcement", () => {
     for (const invalid of ["broken", token("missing-user"), token("Admin", { companyId: "another-company" }), jwt.sign({}, secret, { subject: "Admin", issuer: "eam-tool", audience: "eam-tool", expiresIn: -1 }), jwt.sign({}, secret, { subject: "Admin", issuer: "eam-tool", audience: "eam-tool" })]) {
       expect((await request(app).get("/api/auth/me").set("Authorization", `Bearer ${invalid}`)).status).toBe(401);
     }
-    expect(permits("Admin", "undefined:permission")).toBe(false);
-    expect(permits("__proto__", "read")).toBe(false);
+    expect(meets(grantSet(SYSTEM_ROLE_GRANTS.Admin), "undefined:permission" as Requirement)).toBe(false);
+    expect(isRole("__proto__")).toBe(false);
     app.post("/api/new-unclassified-write", (_req, res) => res.sendStatus(201));
     expect((await request(app).post("/api/new-unclassified-write").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(403);
     repository.findUserById = async () => { throw new Error("database unavailable"); };
@@ -105,7 +111,7 @@ describe("complete route inventory", () => {
             result.push(`${method.toUpperCase()} ${(prefix + layer.route.path).replace(/\/$/, "")}`);
           }
         } else if (layer.handle?.stack) {
-          const mount = ["/api/auth", "/api/sidebar", "/api/users"].find((value) => layer.regexp.test(value) && layer.regexp.test(`${value}/probe`));
+          const mount = ["/api/auth", "/api/sidebar", "/api/users", "/api/roles"].find((value) => layer.regexp.test(value) && layer.regexp.test(`${value}/probe`));
           if (!mount) throw new Error(`Uninventoried router mount: ${layer.regexp}`);
           walk(layer.handle.stack, prefix + mount);
         }

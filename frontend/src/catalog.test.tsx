@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AccessContext, ROLES, type Role } from "./access";
+import { AccessContext, ROLES, type Role, systemAccess } from "./access";
 import CatalogView from "./CatalogView";
 import SidebarPanels from "./Sidebar/SidebarPanels";
 import ImportDialog, { describeImportResult } from "./ImportDialog";
@@ -20,7 +20,7 @@ const state: SidebarState = {
 describe("CatalogView", () => {
   it.each(ROLES)("lists elements and offers export for %s, import only for writers", (role: Role) => {
     const html = renderToStaticMarkup(
-      <AccessContext.Provider value={role}>
+      <AccessContext.Provider value={systemAccess(role)}>
         <CatalogView catalog={state.catalogs[0]} onClose={noop} sidebarState={state} onStateChange={noop} selection={null} onSelect={noop} />
       </AccessContext.Provider>
     );
@@ -38,7 +38,7 @@ describe("CatalogView", () => {
 describe("catalog editor panel", () => {
   it.each(ROLES)("lets only writers save catalog changes (%s)", (role: Role) => {
     const html = renderToStaticMarkup(
-      <AccessContext.Provider value={role}>
+      <AccessContext.Provider value={systemAccess(role)}>
         <SidebarPanels selection={{ kind: "catalog", id: "cat" }} sidebarState={state} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
       </AccessContext.Provider>
     );

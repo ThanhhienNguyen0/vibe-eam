@@ -16,6 +16,16 @@ export interface PendingEdit {
   blockedReason?: string;
   /** Saves the edit. Resolves true only if it was saved; false keeps the user in the editor. */
   save: () => Promise<boolean>;
+  /**
+   * Wo der Entwurf liegt: im Detail-Panel (Standard – zählt nur, wenn sich die Auswahl ändert) oder auf
+   * einer eigenen Seite wie dem Rollen-Editor (zählt bei jedem Wegnavigieren).
+   */
+  scope?: "panel" | "page";
+}
+
+export interface GuardOptions {
+  /** Nur Entwürfe auf Seiten berücksichtigen (z. B. Bereichswechsel ohne Auswahländerung). */
+  pageOnly?: boolean;
 }
 
 export type LeaveChoice = "save" | "discard" | "cancel";
@@ -39,7 +49,7 @@ export async function confirmLeave(
 interface UnsavedChangesApi {
   register: (token: symbol, edit: PendingEdit | null) => void;
   /** Runs `action` right away without pending edits, otherwise only after save/discard. Resolves whether it ran. */
-  guard: (action: () => void) => Promise<boolean>;
+  guard: (action: () => void, options?: GuardOptions) => Promise<boolean>;
 }
 
 const passThrough: UnsavedChangesApi = {
@@ -67,12 +77,13 @@ export function usePendingEdit(edit: PendingEdit | null): void {
   const label = edit?.label ?? "";
   const canSave = edit?.canSave ?? false;
   const blockedReason = edit?.blockedReason;
+  const scope = edit?.scope ?? "panel";
 
   useEffect(() => {
     register(token, active
-      ? { label, canSave, blockedReason, save: () => latest.current?.save() ?? Promise.resolve(true) }
+      ? { label, canSave, blockedReason, scope, save: () => latest.current?.save() ?? Promise.resolve(true) }
       : null);
-  }, [register, token, active, label, canSave, blockedReason]);
+  }, [register, token, active, label, canSave, blockedReason, scope]);
 
   useEffect(() => () => register(token, null), [register, token]);
 }
@@ -139,10 +150,10 @@ export function UnsavedChangesProvider({ children }: { children: React.ReactNode
     else edits.current.delete(token);
   }, []);
 
-  const guard = useCallback(async (action: () => void) => {
+  const guard = useCallback(async (action: () => void, options: GuardOptions = {}) => {
     // A second click while the question is open must not open a second dialog or slip through.
     if (busy.current) return false;
-    const pending = [...edits.current.values()][0] ?? null;
+    const pending = [...edits.current.values()].find((edit) => !options.pageOnly || edit.scope === "page") ?? null;
     if (!pending) {
       action();
       return true;

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Role } from "./auth/policy.js";
+import type { GrantSet } from "./auth/policy.js";
 
 export const DEFAULT_COMPANY_ID = "company-default-demo";
 export const DEFAULT_COMPANY_NAME = "Default Demo Company";
@@ -7,7 +7,11 @@ export const DEFAULT_COMPANY_NAME = "Default Demo Company";
 export interface AuthPrincipal {
   userId: string;
   companyId: string;
-  role: Role;
+  /** Systemrolle oder ID der eigenen Rolle. */
+  role: string;
+  roleName: string;
+  /** #152: effektive Rechte, bei jedem Request frisch aus der Rolle berechnet. */
+  grants: GrantSet;
 }
 
 const storage = new AsyncLocalStorage<AuthPrincipal>();

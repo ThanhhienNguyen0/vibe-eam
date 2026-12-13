@@ -2,7 +2,8 @@ import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { runWithPrincipal, type AuthPrincipal } from "../tenant.js";
 import type { AuthRepository } from "./authTypes.js";
-import { isRole } from "./policy.js";
+import { grantSet, isRole } from "./policy.js";
+import { effectiveAccess } from "./access.js";
 import { AUTH_COOKIE, CSRF_HEADER, readCookie, violatesCsrfProtection } from "./authCookie.js";
 
 declare module "express-serve-static-core" {
@@ -51,7 +52,9 @@ export function requireAuth(jwtSecret: string, repository: Pick<AuthRepository, 
         res.status(403).json({ error: "No valid authorization context." });
         return;
       }
-      const principal: AuthPrincipal = { userId: user.id, companyId: user.companyId, role: user.role };
+      // #152: Rechte bei jedem Request frisch aus der aktuellen Rolle – Änderungen wirken sofort.
+      const access = effectiveAccess(user);
+      const principal: AuthPrincipal = { userId: user.id, companyId: user.companyId, role: access.role, roleName: access.roleName, grants: grantSet(access.grants) };
       req.user = principal;
       runWithPrincipal(principal, next);
     } catch (error) {

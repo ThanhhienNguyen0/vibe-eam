@@ -2,7 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkElementName as backendCheckName } from "../../../backend/src/Sidebar/nameRules";
-import { AccessContext } from "../access";
+import { AccessContext, systemAccess } from "../access";
 import CreateElementDialog from "./CreateElementDialog";
 import Sidebar from "./Sidebar";
 import SidebarPanels from "./SidebarPanels";
@@ -91,7 +91,7 @@ describe("type change preview (#111)", () => {
 
 function PanelHarness({ selection }: { selection: { kind: "component" | "diagram"; id: string } }) {
   const [current, setCurrent] = useState(state);
-  return <AccessContext.Provider value="Architect">
+  return <AccessContext.Provider value={systemAccess("Architect")}>
     <SidebarPanels
       selection={selection}
       sidebarState={current}
@@ -234,7 +234,7 @@ describe("naming before creation (#113)", () => {
     const onSelect = vi.fn();
     let renderer!: ReactTestRenderer;
     await act(async () => {
-      renderer = create(<AccessContext.Provider value="Architect">
+      renderer = create(<AccessContext.Provider value={systemAccess("Architect")}>
         <Sidebar onSelect={onSelect} selection={null} sidebarState={state} onStateChange={() => undefined} onOpenDiagram={() => undefined} activeDiagramId={null} />
       </AccessContext.Provider>);
     });

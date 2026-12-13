@@ -1,38 +1,50 @@
 import type { RequestHandler } from "express";
-import { permits, type Permission } from "./policy.js";
+import { meets, type Requirement, type Resource } from "./policy.js";
 
-export interface RoutePolicy { method: string; path: string; permission: Permission | "public" }
-const route = (method: string, path: string, permission: RoutePolicy["permission"]): RoutePolicy => ({ method, path, permission });
-const crud = (path: string, permission: Permission): RoutePolicy[] => [
-  route("GET", path, "read"), route("POST", path, permission),
-  route("PATCH", `${path}/:id`, permission), route("DELETE", `${path}/:id`, permission)
+export interface RoutePolicy { method: string; path: string; permission: Requirement }
+const route = (method: string, path: string, permission: Requirement): RoutePolicy => ({ method, path, permission });
+/** Lesen für alle Angemeldeten; Anlegen/Bearbeiten/Löschen je Ressource (#152). */
+const crud = (path: string, resource: Resource, removal: "delete" | "remove" = "delete"): RoutePolicy[] => [
+  route("GET", path, "read"), route("POST", path, `${resource}:create`),
+  route("PATCH", `${path}/:id`, `${resource}:update`), route("DELETE", `${path}/:id`, `${resource}:${removal}`)
 ];
 
-/** Exact inventory, deliberately no prefix/method fallback grants. New routes fail closed. */
+/**
+ * Exact inventory, deliberately no prefix/method fallback grants. New routes fail closed.
+ * Die Route prüft grob („darf überhaupt Komponenten anlegen“); der Handler prüft fein je Typ.
+ */
 export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("GET", "/api/health", "public"),
   route("POST", "/api/auth/register", "public"), route("POST", "/api/auth/login", "public"),
   route("GET", "/api/auth/me", "read"), route("POST", "/api/auth/logout", "public"),
   route("GET", "/api/users", "users:manage"), route("POST", "/api/users", "users:manage"),
   route("PATCH", "/api/users/:id/role", "users:manage"),
+  route("GET", "/api/roles", "users:manage"), route("POST", "/api/roles", "users:manage"),
+  route("PATCH", "/api/roles/:id", "users:manage"), route("DELETE", "/api/roles/:id", "users:manage"),
   route("GET", "/api/sidebar", "read"),
   route("GET", "/api/sidebar/model/export", "read"),
-  route("POST", "/api/sidebar/model/import", "metamodel:write"),
+  route("POST", "/api/sidebar/model/import", "model:import"),
   route("GET", "/api/sidebar/metamodel/export", "read"), route("GET", "/api/sidebar/metamodel/default", "read"),
-  route("POST", "/api/sidebar/metamodel/import", "metamodel:write"),
-  ...["component-types", "connection-types", "connection-rules", "viewpoints"].flatMap((name) => crud(`/api/sidebar/${name}`, "metamodel:write")),
-  ...["components", "connections", "diagrams", "catalogs"].flatMap((name) => crud(`/api/sidebar/${name}`, "architecture:write")),
-  route("POST", "/api/sidebar/diagrams/:id/components", "architecture:write"),
-  route("POST", "/api/sidebar/diagrams/:id/connections", "architecture:write"),
+  route("POST", "/api/sidebar/metamodel/import", "model:import"),
+  ...crud("/api/sidebar/component-types", "componentType"),
+  ...crud("/api/sidebar/connection-types", "connectionType"),
+  ...crud("/api/sidebar/connection-rules", "connectionRule"),
+  ...crud("/api/sidebar/viewpoints", "viewpoint"),
+  ...crud("/api/sidebar/components", "component", "remove"),
+  ...crud("/api/sidebar/connections", "connection", "remove"),
+  ...crud("/api/sidebar/diagrams", "diagram", "remove"),
+  ...crud("/api/sidebar/catalogs", "catalog", "remove"),
+  route("POST", "/api/sidebar/diagrams/:id/components", "component:create"),
+  route("POST", "/api/sidebar/diagrams/:id/connections", "diagram:update"),
   route("GET", "/api/sidebar/diagrams/:id", "read"), route("GET", "/api/sidebar/diagrams/:id/validate", "read"),
-  route("GET", "/api/sidebar/folders", "read"), route("PUT", "/api/sidebar/folders", "architecture:write"),
+  route("GET", "/api/sidebar/mine", "read"), route("GET", "/api/sidebar/folders", "read"), route("PUT", "/api/sidebar/folders", "folder:update"),
   route("GET", "/api/sidebar/export", "read"), route("GET", "/api/sidebar/import/template", "read"),
-  route("POST", "/api/sidebar/import/preview", "architecture:write"), route("POST", "/api/sidebar/import/commit", "architecture:write"),
+  route("POST", "/api/sidebar/import/preview", "import:run"), route("POST", "/api/sidebar/import/commit", "import:run"),
   route("GET", "/api/sidebar/audit-log", "audit:read"),
   route("GET", "/api/model", "read"), route("GET", "/api/model/export", "read"), route("GET", "/api/audit-log", "read"),
-  route("POST", "/api/model/elements", "architecture:write"), route("PATCH", "/api/model/elements/:id", "architecture:write"),
-  route("DELETE", "/api/model/elements/:id", "architecture:write"), route("POST", "/api/model/relations", "architecture:write"),
-  route("DELETE", "/api/model/relations/:id", "architecture:write"), route("POST", "/api/model/import", "architecture:write")
+  route("POST", "/api/model/elements", "component:create"), route("PATCH", "/api/model/elements/:id", "component:update"),
+  route("DELETE", "/api/model/elements/:id", "component:delete"), route("POST", "/api/model/relations", "connection:create"),
+  route("DELETE", "/api/model/relations/:id", "connection:delete"), route("POST", "/api/model/import", "import:run")
 ];
 
 export function resolvePolicy(method: string, path: string): RoutePolicy | undefined {
@@ -50,7 +62,7 @@ export function apiSecurity(authenticate: RequestHandler): RequestHandler {
     if (policy?.permission === "public") return next();
     void authenticate(req, res, (error?: unknown) => {
       if (error) return next(error);
-      if (!req.user || !policy || !permits(req.user.role, policy.permission)) {
+      if (!req.user || !policy || !meets(req.user.grants, policy.permission)) {
         res.status(403).json({ error: "You do not have permission for this action." });
         return;
       }

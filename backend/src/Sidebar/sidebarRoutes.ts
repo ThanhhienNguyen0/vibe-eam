@@ -1,4 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
+import { can, canRemove, deniedOwnText, deniedText, roleLabel, type Action, type Resource } from "../auth/policy.js";
+import { AuthHttpError } from "../auth/authErrors.js";
+import { assertCan } from "../auth/access.js";
+import { currentPrincipal } from "../tenant.js";
 import type { Catalog, ComponentShape, ComponentType, ConnectionType, SidebarState } from "./sidebarTypes.js";
 import { catalogColumnKeys } from "../catalog/catalogModel.js";
 import { parseFolderTree } from "./folderTree.js";
@@ -53,10 +57,47 @@ import {
   updateCatalog,
   deleteCatalog,
   readFolderTree,
-  updateFolderTree
+  updateFolderTree,
+  wasCreatedByCurrentUser,
+  createdByCurrentUser
 } from "./sidebarStore.js";
 
 const router = Router();
+
+/**
+ * #152: Feinprüfung je Komponenten- bzw. Verbindungstyp (die Route hat nur grob geprüft).
+ * Den Typnamen für die Meldung lädt sie erst, wenn das Recht fehlt.
+ */
+async function requireTypedRight(resource: "component" | "connection", action: Action, typeId: string | undefined): Promise<void> {
+  if (typeId === undefined) return;
+  const principal = currentPrincipal();
+  if (!principal || can(principal.grants, resource, action, typeId)) return;
+  const state = await readSidebarState();
+  const types: Array<{ id: string; name: string }> = resource === "component" ? state.componentTypes : state.connectionTypes;
+  assertCan(resource, action, typeId, types.find((type) => type.id === typeId)?.name);
+}
+
+/**
+ * #152: Löschen mit „Löschen“-Recht oder – mit „Eigene löschen“ – nur selbst angelegte Elemente.
+ * Wem ein Element gehört, steht im Audit-Protokoll.
+ */
+async function requireRemoveRight(resource: "component" | "connection" | "diagram" | "catalog", entityId: string, typeId?: string): Promise<void> {
+  const principal = currentPrincipal();
+  if (!principal) return;
+  if (can(principal.grants, resource as Resource, "delete", typeId)) return;
+  const own = can(principal.grants, resource, "deleteOwn", typeId) && await wasCreatedByCurrentUser(resource, entityId);
+  if (canRemove(principal.grants, resource, typeId, own)) return;
+  let typeName: string | undefined;
+  if (typeId && (resource === "component" || resource === "connection")) {
+    const state = await readSidebarState();
+    const types: Array<{ id: string; name: string }> = resource === "component" ? state.componentTypes : state.connectionTypes;
+    typeName = types.find((type) => type.id === typeId)?.name;
+  }
+  const roleName = roleLabel(principal.role, principal.roleName);
+  throw new AuthHttpError(403, can(principal.grants, resource, "deleteOwn", typeId)
+    ? deniedOwnText(roleName, resource, typeName)
+    : deniedText(roleName, resource, "delete", typeName));
+}
 
 const MAX_EXTERNAL_ID_LENGTH = 200;
 
@@ -146,6 +187,15 @@ function parseCatalog(body: Record<string, unknown>, state: SidebarState, existi
 
 // ── Ordner im Navigationsbaum ────────────────────────────────────────────────
 
+// #152: Was die angemeldete Person selbst angelegt hat (für „Eigene löschen“).
+router.get("/mine", async (_req, res, next) => {
+  try {
+    res.json({ ids: await createdByCurrentUser() });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get("/folders", async (_req, res, next) => {
   try {
     res.json(await readFolderTree());
@@ -205,6 +255,7 @@ router.patch("/catalogs/:id", async (req, res, next) => {
 
 router.delete("/catalogs/:id", async (req, res, next) => {
   try {
+    await requireRemoveRight("catalog", req.params.id);
     if (!(await deleteCatalog(req.params.id))) return res.status(404).json({ error: "Katalog nicht gefunden." });
     res.status(204).send();
   } catch (err) {
@@ -568,6 +619,7 @@ router.post("/components", async (req, res, next) => {
     const checkedName = checkElementName(name, { acknowledgePlaceholder });
     if ("error" in checkedName) return res.status(400).json(checkedName);
     if (!componentTypeId) return res.status(400).json({ error: "componentTypeId is required." });
+    await requireTypedRight("component", "create", componentTypeId);
     const external = parseExternalId(externalId);
     if (external.error) return res.status(400).json({ error: external.error });
     const components = await getComponents();
@@ -599,6 +651,11 @@ router.patch("/components/:id", async (req, res, next) => {
     const components = await getComponents();
     const existing = components.find((item) => item.id === req.params.id);
     if (!existing) return res.status(404).json({ error: "Component not found." });
+    // #152: Bearbeiten-Recht am bisherigen Typ – und bei einem Typwechsel auch am neuen.
+    await requireTypedRight("component", "update", existing.componentTypeId);
+    if (typeof patch.componentTypeId === "string" && patch.componentTypeId !== existing.componentTypeId) {
+      await requireTypedRight("component", "update", patch.componentTypeId);
+    }
     // #108: the server checks the name too, so no client can store an empty name or an unconfirmed placeholder.
     if ("name" in patch) {
       const checkedName = checkElementName(patch.name, { previousName: existing.name, acknowledgePlaceholder: acknowledgePlaceholder === true });
@@ -651,6 +708,8 @@ router.patch("/components/:id", async (req, res, next) => {
 
 router.delete("/components/:id", async (req, res, next) => {
   try {
+    const target = (await getComponents()).find((item) => item.id === req.params.id);
+    if (target) await requireRemoveRight("component", target.id, target.componentTypeId);
     const deleted = await deleteComponent(req.params.id, expectedVersion(req.header("if-match")));
     if (!deleted) return res.status(404).json({ error: "Component not found." });
     res.status(204).send();
@@ -683,6 +742,7 @@ router.post("/connections", async (req, res, next) => {
     if (!connectionTypeId) return res.status(400).json({ error: "connectionTypeId is required." });
     if (!sourceComponentId) return res.status(400).json({ error: "sourceComponentId is required." });
     if (!targetComponentId) return res.status(400).json({ error: "targetComponentId is required." });
+    await requireTypedRight("connection", "create", connectionTypeId);
     const external = parseExternalId(externalId);
     if (external.error) return res.status(400).json({ error: external.error });
     const candidate = {
@@ -716,6 +776,11 @@ router.patch("/connections/:id", async (req, res, next) => {
     const existing = state.connections.find((connection) => connection.id === req.params.id);
     if (!existing) return res.status(404).json({ error: "Connection not found." });
     const patch = { ...req.body } as Record<string, unknown>;
+    // #152: Bearbeiten-Recht am bisherigen Verbindungstyp – und bei einem Typwechsel auch am neuen.
+    await requireTypedRight("connection", "update", existing.connectionTypeId);
+    if (typeof patch.connectionTypeId === "string" && patch.connectionTypeId !== existing.connectionTypeId) {
+      await requireTypedRight("connection", "update", patch.connectionTypeId);
+    }
     if ("externalId" in patch) {
       const external = parseExternalId(patch.externalId);
       if (external.error) return res.status(400).json({ error: external.error });
@@ -737,6 +802,8 @@ router.patch("/connections/:id", async (req, res, next) => {
 
 router.delete("/connections/:id", async (req, res, next) => {
   try {
+    const target = (await getConnections()).find((item) => item.id === req.params.id);
+    if (target) await requireRemoveRight("connection", target.id, target.connectionTypeId);
     const deleted = await deleteConnection(req.params.id, expectedVersion(req.header("if-match")));
     if (!deleted) return res.status(404).json({ error: "Connection not found." });
     res.status(204).send();
@@ -804,6 +871,9 @@ router.post("/diagrams/:id/components", async (req, res, next) => {
     if (!state.componentTypes.some((item) => item.id === componentTypeId)) {
       return res.status(400).json({ error: "componentTypeId is not part of the active metamodel." });
     }
+    // #152: Komponente dieses Typs anlegen und das Diagramm bearbeiten.
+    await requireTypedRight("component", "create", componentTypeId);
+    assertCan("diagram", "update");
     const external = parseExternalId(externalId);
     if (external.error) return res.status(400).json({ error: external.error });
     if (external.value && state.components.some((item) => item.externalId === external.value)) {
@@ -853,6 +923,8 @@ router.post("/diagrams/:id/connections", async (req, res, next) => {
       connection.sourceComponentId === sourceComponentId &&
       connection.targetComponentId === targetComponentId
     );
+    // #152: Eine vorhandene Verbindung nur ins Diagramm holen braucht kein Anlegen-Recht – eine neue schon.
+    if (!existing) await requireTypedRight("connection", "create", connectionTypeId);
     const candidate = existing ?? {
       id: crypto.randomUUID(),
       version: 1,
@@ -921,6 +993,7 @@ router.patch("/diagrams/:id", async (req, res, next) => {
 
 router.delete("/diagrams/:id", async (req, res, next) => {
   try {
+    await requireRemoveRight("diagram", req.params.id);
     const deleted = await deleteDiagram(req.params.id, expectedVersion(req.header("if-match")));
     if (!deleted) return res.status(404).json({ error: "Diagram not found." });
     res.status(204).send();

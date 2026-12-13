@@ -66,7 +66,7 @@ describe("save validation in the sidebar API", () => {
   const secret = "save-validation-test-only-signing-secret-32chars";
   const user: StoredUser = { id: "architect", role: "Architect", companyId: "company-a", companyName: "Test", email: "a@example.invalid", name: null, passwordHash: "unused" };
   const authRepository: AuthRepository = { createCompanyUser: vi.fn(), findUserByEmail: vi.fn(), findUserById: async () => user };
-  const userRepository: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn() };
+  const userRepository: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn(), listRoles: vi.fn(async () => []), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn() };
   const app = createApp({ jwtSecret: secret, authRepository, userRepository });
   const bearer = `Bearer ${jwt.sign({}, secret, { subject: user.id, issuer: "eam-tool", audience: "eam-tool", expiresIn: "1h" })}`;
   const api = {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessContext } from "../access";
+import { AccessContext, systemAccess } from "../access";
 import { ApiError } from "../authApi";
 import SidebarPanels from "./SidebarPanels";
 import type { SidebarState } from "./sidebarTypes";
@@ -29,7 +29,7 @@ const conflict = (version: number) => new ApiError(409, "conflict", {
 
 function Harness({ choose }: { choose: () => Promise<"reload" | "overwrite"> }) {
   const [state, setState] = useState(initialState);
-  return <AccessContext.Provider value="Architect">
+  return <AccessContext.Provider value={systemAccess("Architect")}>
     <SidebarPanels
       selection={{ kind: "component", id: "component" }}
       sidebarState={state}

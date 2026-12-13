@@ -73,12 +73,18 @@ export function removeComponentFromState(state: SidebarState, componentId: strin
     ...state,
     components: state.components.filter((item) => item.id !== componentId),
     connections: state.connections.filter((item) => !removedConnectionIds.has(item.id)),
-    diagrams: state.diagrams.map((diagram) => ({
-      ...diagram,
-      componentIds: diagram.componentIds.filter((id) => id !== componentId),
-      connectionIds: diagram.connectionIds.filter((id) => !removedConnectionIds.has(id)),
-      positions: Object.fromEntries(Object.entries(diagram.positions).filter(([id]) => id !== componentId))
-    }))
+    diagrams: state.diagrams.map((diagram) => {
+      // Der Server erhöht die Version jedes betroffenen Diagramms – sonst endet die nächste Änderung im Konflikt.
+      const affected = diagram.componentIds.includes(componentId) || diagram.connectionIds.some((id) => removedConnectionIds.has(id));
+      if (!affected) return diagram;
+      return {
+        ...diagram,
+        ...(diagram.version !== undefined ? { version: diagram.version + 1 } : {}),
+        componentIds: diagram.componentIds.filter((id) => id !== componentId),
+        connectionIds: diagram.connectionIds.filter((id) => !removedConnectionIds.has(id)),
+        positions: Object.fromEntries(Object.entries(diagram.positions).filter(([id]) => id !== componentId))
+      };
+    })
   };
 }
 
@@ -86,10 +92,13 @@ export function removeConnectionFromState(state: SidebarState, connectionId: str
   return {
     ...state,
     connections: state.connections.filter((item) => item.id !== connectionId),
-    diagrams: state.diagrams.map((diagram) => ({
-      ...diagram,
-      connectionIds: diagram.connectionIds.filter((id) => id !== connectionId)
-    }))
+    diagrams: state.diagrams.map((diagram) => diagram.connectionIds.includes(connectionId)
+      ? {
+        ...diagram,
+        ...(diagram.version !== undefined ? { version: diagram.version + 1 } : {}),
+        connectionIds: diagram.connectionIds.filter((id) => id !== connectionId)
+      }
+      : diagram)
   };
 }
 

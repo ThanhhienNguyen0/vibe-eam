@@ -9,8 +9,8 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../server.js";
 import { PrismaAuthRepository } from "./prismaAuthRepository.js";
-import { demoCredentials, DEMO_EMAILS } from "./demoSeed.js";
-import { ROLES, type Role } from "./policy.js";
+import { demoCredentials, DEMO_EMAILS, DEMO_ROLES } from "./demoSeed.js";
+import type { Role } from "./policy.js";
 import { DEFAULT_COMPANY_ID } from "../tenant.js";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -22,16 +22,16 @@ const app = createApp({ jwtSecret: secret, authRepository: repository, userRepos
 const password = "req24-local-test-only-password";
 afterAll(async () => prisma.$disconnect());
 
-async function company() {
+async function company(target = app) {
   const email = `${randomUUID()}@example.invalid`;
-  const result = await request(app).post("/api/auth/register").send({ email, password, companyName: `REQ24 Test ${email}`, role: "Viewer", companyId: "ignored" });
+  const result = await request(target).post("/api/auth/register").send({ email, password, companyName: `REQ24 Test ${email}`, role: "Viewer", companyId: "ignored" });
   expect(result.status).toBe(201);
   return { token: result.body.token as string, user: result.body.user as { id: string; role: Role; companyId: string; email: string } };
 }
-async function addUser(token: string, role: Role) {
-  const result = await request(app).post("/api/users").set("Authorization", `Bearer ${token}`).send({ email: `${randomUUID()}@example.invalid`, password, role, companyId: "ignored" });
+async function addUser(token: string, role: Role, target = app) {
+  const result = await request(target).post("/api/users").set("Authorization", `Bearer ${token}`).send({ email: `${randomUUID()}@example.invalid`, password, role, companyId: "ignored" });
   expect(result.status).toBe(201);
-  const login = await request(app).post("/api/auth/login").send({ email: result.body.email, password });
+  const login = await request(target).post("/api/auth/login").send({ email: result.body.email, password });
   expect(login.status).toBe(200);
   return { token: login.body.token as string, user: result.body as { id: string; companyId: string; role: Role } };
 }
@@ -108,18 +108,18 @@ describe.skipIf(!url)("real PostgreSQL migration, RBAC and seed", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "req24-seed-db-"));
     if (!directory.startsWith(path.join(os.tmpdir(), "req24-seed-db-"))) throw new Error("Unsafe temporary path");
     try {
-      const credentials = Object.fromEntries(ROLES.map((role) => [role, `req24-test-only-${role}-password-123`]));
+      const credentials = Object.fromEntries(DEMO_ROLES.map((role) => [role, `req24-test-only-${role}-password-123`]));
       const file = path.join(directory, "passwords.json"); await writeFile(file, JSON.stringify(credentials));
       const env = { ...process.env, DATABASE_URL: url!, NODE_ENV: "test", SEED_DEMO_USERS: "true", SEED_DEMO_PASSWORDS_FILE: file };
       const tsx = path.resolve("../node_modules/tsx/dist/cli.mjs");
       for (let iteration = 0; iteration < 2; iteration++) execFileSync(process.execPath, [tsx, "prisma/seed.ts"], { env, stdio: "pipe", windowsHide: true });
       const users = await prisma.user.findMany({ where: { companyId: DEFAULT_COMPANY_ID } });
-      expect(users.map((user) => user.role).sort()).toEqual([...ROLES].sort());
+      expect(users.map((user) => user.role).sort()).toEqual([...DEMO_ROLES].sort());
       for (const user of users) {
-        expect(user.email).toBe(DEMO_EMAILS[user.role]);
+        expect(user.email).toBe(DEMO_EMAILS[user.role as typeof DEMO_ROLES[number]]);
         expect(bcrypt.getRounds(user.passwordHash)).toBe(12);
-        expect(await bcrypt.compare(credentials[user.role], user.passwordHash)).toBe(true);
-        expect((await request(app).post("/api/auth/login").send({ email: user.email, password: credentials[user.role] })).body.user.role).toBe(user.role);
+        expect(await bcrypt.compare(credentials[user.role as typeof DEMO_ROLES[number]], user.passwordHash)).toBe(true);
+        expect((await request(app).post("/api/auth/login").send({ email: user.email, password: credentials[user.role as typeof DEMO_ROLES[number]] })).body.user.role).toBe(user.role);
       }
       await expect(demoCredentials({ ...env, NODE_ENV: "production" })).rejects.toThrow(/NODE_ENV/);
       expect(() => execFileSync(process.execPath, [tsx, "prisma/seed.ts"], { env: { ...env, NODE_ENV: "production" }, stdio: "pipe", windowsHide: true })).toThrow();
@@ -161,3 +161,148 @@ INSERT INTO "User" ("id", "email", "passwordHash", "companyId", "role", "updated
     expect(old[0].role).toBe("superuser");
   });
 }, 30000);
+
+const companyIn = company;
+const addUserIn = addUser;
+
+describe.skipIf(!url)("#152 eigene Rollen mit Rechten je Typ (echtes PostgreSQL)", () => {
+  // Eigene App-Instanz: eigener Zähler für das Registrierungs-Limit (10 je 15 Minuten).
+  const app = createApp({ jwtSecret: secret, authRepository: repository, userRepository: repository });
+  const company = () => companyIn(app);
+  const addUser = (token: string, role: Role) => addUserIn(token, role, app);
+  const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+  async function model(token: string) {
+    const state = (await request(app).get("/api/sidebar").set(auth(token))).body as {
+      componentTypes: Array<{ id: string; name: string }>;
+      components: Array<{ id: string; componentTypeId: string; version: number; name: string }>;
+    };
+    const [typeA, typeB] = state.componentTypes;
+    return { state, typeA, typeB };
+  }
+  async function customUser(adminToken: string, grants: string[], name = `Rolle ${randomUUID().slice(0, 8)}`) {
+    const role = await request(app).post("/api/roles").set(auth(adminToken)).send({ name, description: "Test", grants });
+    expect(role.status, JSON.stringify(role.body)).toBe(201);
+    const member = await addUser(adminToken, "Viewer");
+    const assigned = await request(app).patch(`/api/users/${member.user.id}/role`).set(auth(adminToken)).send({ role: role.body.id });
+    expect(assigned.status, JSON.stringify(assigned.body)).toBe(200);
+    return { role: role.body as { id: string; version: number; name: string }, member };
+  }
+
+  it("lets a custom role create, edit and delete only the granted component type", async () => {
+    const admin = await company();
+    const { typeA, typeB } = await model(admin.token);
+    const { role, member } = await customUser(admin.token, [`component:create:${typeA.id}`, `component:update:${typeA.id}`, `component:delete:${typeA.id}`], "Applikationsarchitekt");
+
+    const me = (await request(app).get("/api/auth/me").set(auth(member.token))).body;
+    expect(me).toMatchObject({ role: role.id, roleName: "Applikationsarchitekt", systemRole: false });
+    expect(me.permissions).toEqual([`component:create:${typeA.id}`, `component:delete:${typeA.id}`, `component:update:${typeA.id}`].sort());
+
+    const allowed = await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "Erlaubt", componentTypeId: typeA.id });
+    expect(allowed.status).toBe(201);
+    const denied = await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "Verboten", componentTypeId: typeB.id });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toBe(`Keine Berechtigung: Deine Rolle „Applikationsarchitekt“ darf Komponenten vom Typ „${typeB.name}“ nicht anlegen.`);
+
+    // Typwechsel braucht das Recht am neuen Typ.
+    const switched = await request(app).patch(`/api/sidebar/components/${allowed.body.id}`).set(auth(member.token)).set("If-Match", "1").send({ componentTypeId: typeB.id });
+    expect(switched.status).toBe(403);
+    const renamed = await request(app).patch(`/api/sidebar/components/${allowed.body.id}`).set(auth(member.token)).set("If-Match", "1").send({ name: "Umbenannt" });
+    expect(renamed.status).toBe(200);
+
+    // Fremder Typ: weder bearbeiten noch löschen.
+    const foreign = await request(app).post("/api/sidebar/components").set(auth(admin.token)).send({ name: "Fremd", componentTypeId: typeB.id });
+    expect((await request(app).patch(`/api/sidebar/components/${foreign.body.id}`).set(auth(member.token)).set("If-Match", "1").send({ name: "x" })).status).toBe(403);
+    expect((await request(app).delete(`/api/sidebar/components/${foreign.body.id}`).set(auth(member.token)).set("If-Match", "1")).status).toBe(403);
+    expect((await request(app).delete(`/api/sidebar/components/${allowed.body.id}`).set(auth(member.token)).set("If-Match", "2")).status).toBe(204);
+
+    // Ohne diagram:update kein Diagramm ändern, ohne Metamodell-Recht keine Typen.
+    expect((await request(app).post("/api/sidebar/diagrams").set(auth(member.token)).send({ name: "Neu" })).status).toBe(403);
+    expect((await request(app).post("/api/sidebar/component-types").set(auth(member.token)).send({ name: "T", color: "#fff", icon: "app" })).status).toBe(403);
+  });
+
+  it("applies role changes to issued tokens immediately", async () => {
+    const admin = await company();
+    const { typeA } = await model(admin.token);
+    const { role, member } = await customUser(admin.token, [`component:create:${typeA.id}`]);
+    expect((await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "Vorher", componentTypeId: typeA.id })).status).toBe(201);
+    const updated = await request(app).patch(`/api/roles/${role.id}`).set(auth(admin.token)).set("If-Match", String(role.version)).send({ name: role.name, description: "", grants: [] });
+    expect(updated.status).toBe(200);
+    expect((await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "Nachher", componentTypeId: typeA.id })).status).toBe(403);
+    // Veraltete Version wird abgewiesen.
+    expect((await request(app).patch(`/api/roles/${role.id}`).set(auth(admin.token)).set("If-Match", String(role.version)).send({ name: role.name, grants: [] })).status).toBe(409);
+  });
+
+  it("lets the Modellierer delete only what he created himself", async () => {
+    const admin = await company();
+    const { typeA } = await model(admin.token);
+    const modeler = await addUser(admin.token, "Modeler");
+    const own = await request(app).post("/api/sidebar/components").set(auth(modeler.token)).send({ name: "Eigene", componentTypeId: typeA.id });
+    const foreign = await request(app).post("/api/sidebar/components").set(auth(admin.token)).send({ name: "Fremde", componentTypeId: typeA.id });
+    expect([own.status, foreign.status]).toEqual([201, 201]);
+    // Die Oberfläche erfährt, was der Person gehört.
+    const mine = (await request(app).get("/api/sidebar/mine").set(auth(modeler.token))).body.ids as string[];
+    expect(mine).toContain(own.body.id);
+    expect(mine).not.toContain(foreign.body.id);
+    const foreignRemoval = await request(app).delete(`/api/sidebar/components/${foreign.body.id}`).set(auth(modeler.token)).set("If-Match", "1");
+    expect(foreignRemoval.status).toBe(403);
+    expect(foreignRemoval.body.error).toBe(`Keine Berechtigung: Deine Rolle „Modellierer“ darf nur selbst angelegte Komponenten vom Typ „${typeA.name}“ löschen.`);
+    expect((await request(app).delete(`/api/sidebar/components/${own.body.id}`).set(auth(modeler.token)).set("If-Match", "1")).status).toBe(204);
+    // Diagramme ebenso; Protokoll bleibt gesperrt.
+    const diagram = await request(app).post("/api/sidebar/diagrams").set(auth(modeler.token)).send({ name: "Mein Diagramm" });
+    expect(diagram.status).toBe(201);
+    expect((await request(app).delete(`/api/sidebar/diagrams/${diagram.body.id}`).set(auth(modeler.token)).set("If-Match", "1")).status).toBe(204);
+    expect((await request(app).get("/api/sidebar/audit-log").set(auth(modeler.token))).status).toBe(403);
+  });
+
+  it("offers „Eigene löschen“ per type in custom roles", async () => {
+    const admin = await company();
+    const { typeA, typeB } = await model(admin.token);
+    const { member } = await customUser(admin.token, [`component:create:*`, `component:deleteOwn:${typeA.id}`], "Eigene A");
+    const ownA = await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "A", componentTypeId: typeA.id });
+    const ownB = await request(app).post("/api/sidebar/components").set(auth(member.token)).send({ name: "B", componentTypeId: typeB.id });
+    expect((await request(app).delete(`/api/sidebar/components/${ownB.body.id}`).set(auth(member.token)).set("If-Match", "1")).status).toBe(403);
+    expect((await request(app).delete(`/api/sidebar/components/${ownA.body.id}`).set(auth(member.token)).set("If-Match", "1")).status).toBe(204);
+  });
+
+  it("prevents privilege escalation and protects the last administrator", async () => {
+    const admin = await company();
+    // Eine Teilverwalterin darf Nutzer verwalten, hat aber kein Metamodell-Recht …
+    const { role: managerRole, member: manager } = await customUser(admin.token, ["users:manage", "diagram:update"], "Teilverwaltung");
+    // … und kann deshalb keine Rolle mit Metamodell-Recht anlegen oder vergeben.
+    expect((await request(app).post("/api/roles").set(auth(manager.token)).send({ name: "Mehr", grants: ["componentType:create"] })).status).toBe(403);
+    expect((await request(app).patch(`/api/users/${manager.user.id}/role`).set(auth(manager.token)).send({ role: "Admin" })).status).toBe(403);
+    // Admin stuft sich herunter – erlaubt, weil die Teilverwaltung Nutzer verwalten kann.
+    expect((await request(app).patch(`/api/users/${admin.user.id}/role`).set(auth(admin.token)).send({ role: "Viewer" })).status).toBe(200);
+    // Der letzten verwaltenden Rolle das Recht zu nehmen, scheitert.
+    const lastManager = await request(app).patch(`/api/roles/${managerRole.id}`).set(auth(manager.token)).set("If-Match", String(managerRole.version)).send({ name: managerRole.name, grants: ["diagram:update"] });
+    expect(lastManager.status).toBe(409);
+  });
+
+  it("refuses to delete a role that is still assigned and audits every change", async () => {
+    const admin = await company();
+    const { role, member } = await customUser(admin.token, ["diagram:update"], "Diagrammpflege");
+    const blocked = await request(app).delete(`/api/roles/${role.id}`).set(auth(admin.token)).set("If-Match", String(role.version));
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error).toContain("noch 1 Nutzer zugewiesen");
+    expect((await request(app).patch(`/api/users/${member.user.id}/role`).set(auth(admin.token)).send({ role: "Viewer" })).status).toBe(200);
+    expect((await request(app).delete(`/api/roles/${role.id}`).set(auth(admin.token)).set("If-Match", String(role.version))).status).toBe(204);
+    const entries = ((await request(app).get("/api/sidebar/audit-log").set(auth(admin.token))).body as { items: Array<{ entityType: string; summary: string }> }).items;
+    expect(entries.filter((entry) => entry.entityType === "role").map((entry) => entry.summary)).toEqual(expect.arrayContaining([
+      "Rolle „Diagrammpflege“ erstellt.", "Rolle „Diagrammpflege“ gelöscht."
+    ]));
+    expect(entries.some((entry) => entry.entityType === "user" && entry.summary.includes("„Diagrammpflege“"))).toBe(true);
+  });
+
+  it("rejects unknown rights, foreign type ids and system role names", async () => {
+    const admin = await company();
+    expect((await request(app).post("/api/roles").set(auth(admin.token)).send({ name: "X", grants: ["root:everything"] })).status).toBe(400);
+    expect((await request(app).post("/api/roles").set(auth(admin.token)).send({ name: "Y", grants: ["component:create:fremde-firma:ct"] })).status).toBe(400);
+    expect((await request(app).post("/api/roles").set(auth(admin.token)).send({ name: "Modellierer", grants: [] })).status).toBe(409);
+    const other = await company();
+    const { role } = await customUser(other.token, []);
+    // Rollen einer anderen Firma lassen sich weder zuweisen noch ändern.
+    const member = await addUser(admin.token, "Viewer");
+    expect((await request(app).patch(`/api/users/${member.user.id}/role`).set(auth(admin.token)).send({ role: role.id })).status).toBe(400);
+    expect((await request(app).patch(`/api/roles/${role.id}`).set(auth(admin.token)).set("If-Match", "1").send({ name: "Z", grants: [] })).status).toBe(404);
+  });
+}, 60000);

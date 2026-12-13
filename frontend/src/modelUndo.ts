@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { sidebarApi } from "./Sidebar/sidebarApi";
+import { ApiError } from "./authApi";
 import { saveTracker } from "./saveTracker";
 import { removeComponentFromState } from "./Sidebar/repositoryReferences";
 import type { ComponentInstance, ConnectionInstance, Diagram, FolderTree, SidebarState } from "./Sidebar/sidebarTypes";
@@ -52,7 +53,8 @@ export function diagramUndoEntry(label: string, before: Diagram, after: Diagram,
           const previous = apply;
           apply = (state) => update(previous(state));
         } catch (error) {
-          if (!isVersionConflict(error)) throw error;
+          // Geändert oder (#152) kein Löschrecht: Das Element bleibt im Repository, das Diagramm wird trotzdem zurückgesetzt.
+          if (!isVersionConflict(error) && !(error instanceof ApiError && error.status === 403)) throw error;
           // Changed meanwhile: it stays in the repository; the diagram is restored anyway (no failure banner).
           saveTracker.dismiss();
         }

@@ -3,16 +3,16 @@ import jwt from "jsonwebtoken";
 import type { AuthPrincipal } from "../tenant.js";
 import type { AuthRepository, AuthResult, PublicUser, StoredUser } from "./authTypes.js";
 import { isRole } from "./policy.js";
+import { publicUser } from "./access.js";
+
+export { publicUser };
 
 const MAX_EMAIL_LENGTH = 254;
 const MAX_EMAIL_LOCAL_PART_LENGTH = 64;
 const PASSWORD_ROUNDS = 12;
 
-export class AuthHttpError extends Error {
-  constructor(public readonly status: number, message: string) {
-    super(message);
-  }
-}
+export { AuthHttpError } from "./authErrors.js";
+import { AuthHttpError } from "./authErrors.js";
 
 export function requireJwtSecret(environment: NodeJS.ProcessEnv = process.env): string {
   const secret = environment.JWT_SECRET?.trim();
@@ -47,16 +47,6 @@ export function isValidEmail(value: string): boolean {
   return true;
 }
 
-export function publicUser(user: StoredUser): PublicUser {
-  return {
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    companyId: user.companyId,
-    companyName: user.companyName,
-    role: user.role
-  };
-}
 
 export class AuthService {
   constructor(

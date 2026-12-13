@@ -86,6 +86,27 @@ npm run test:rbac:db
 
 Auf Linux: `PG_BIN="$(pg_config --bindir)" npm run test:rbac:db`. Benötigt lokal `initdb`, `pg_ctl`, `psql`. Das Skript erstellt einen eigenen temporären Cluster, bindet ausschließlich Loopback auf einem zufälligen Port, setzt eine eigene `req24_test_...`-Datenbank und ersetzt geerbte Datenbank-URLs nur im Kindprozess. Es führt alle Prisma-Migrationen und sieben DB-Tests einschließlich realem Seed aus und stoppt/entfernt den Cluster anschließend. Lokales `trust` gilt ausschließlich für diesen wegwerfbaren Loopback-Testcluster ohne Echtdaten. Die reguläre Suite überspringt die sieben DB-Tests ohne `TEST_DATABASE_URL`; die zusätzliche CI-Stufe führt sie ausdrücklich aus. Keine Remote-CI-Ausführung in REQ-24 behauptet.
 
+### Rollen und Rechte je Typ (#152, 13.12.2026)
+
+Rechte sind „Ressource:Aktion“, bei Komponenten und Verbindungen zusätzlich je Typ (`component:create:<typId>` oder `component:create:*` für alle Typen). Die zentrale, abhängigkeitsfreie Policy (`backend/src/auth/policy.ts`) nutzen Backend und Frontend gemeinsam. Lesen dürfen alle Rollen einer Firma; vertrauliche Bereiche folgen mit #154.
+
+| Systemrolle | Rechte |
+|---|---|
+| Admin | alles, inkl. Metamodell, Modell-Import, Protokoll, Nutzer & Rollen |
+| Architekt | Komponenten, Verbindungen, Diagramme, Kataloge anlegen/bearbeiten/löschen, Ordner, Excel/CSV-Import, Protokoll lesen (unverändert) |
+| Modellierer (neu) | Komponenten, Verbindungen, Diagramme anlegen, bearbeiten und **eigene löschen**, Ordner – kein Metamodell |
+| Viewer | nur lesen (unverändert) |
+
+**Eigene Rollen:** Wer „Nutzer & Rollen verwalten“ darf (Admin), legt unter *Nutzerverwaltung → Rollen* eigene Rollen an und vergibt die Rechte über eine Matrix (Zeilen je Komponenten-/Verbindungstyp, Diagramme, Kataloge, Ordner, Metamodell-Bereiche, Sonderrechte; Spalten Anlegen/Bearbeiten/Löschen). API: `GET/POST /api/roles`, `PATCH/DELETE /api/roles/:id` (mit `If-Match`). Ein Nutzer hat genau eine Rolle (System- oder eigene Rolle).
+
+**Prüfung:** Die Route prüft grob („darf überhaupt Komponenten anlegen“, `routePolicies.ts`), der Handler fein je Typ (`requireTypedRight`, `assertCan`). Typwechsel braucht Bearbeiten-Recht am alten und neuen Typ; eine vorhandene Verbindung ins Diagramm holen braucht kein Anlegen-Recht. Der Excel/CSV-Import markiert Zeilen ohne Recht in der Vorschau als Fehler. Fehlende Rechte ergeben 403 mit deutscher Meldung („Keine Berechtigung: Deine Rolle „…“ darf … nicht …“); dieselben Texte zeigt die Oberfläche an gesperrten Stellen.
+
+**Eigene löschen:** Zusätzlich zu „Löschen“ gibt es für Komponenten, Verbindungen (je Typ), Diagramme und Kataloge das Recht „Eigene löschen“: nur löschen, was die Person selbst angelegt hat. Quelle ist der Anlege-Eintrag im append-only Audit-Protokoll (UI, API oder Import) – damit gilt es auch rückwirkend für Bestandsdaten; Elemente ohne solchen Eintrag (z. B. Startdaten) gelten als fremd. „Löschen“ schließt „Eigene löschen“ ein. Die Löschen-Routen prüfen grob „Löschen oder Eigene löschen“ (`…:remove`), der Handler fein über das Protokoll; `GET /api/sidebar/mine` liefert der Oberfläche die eigenen IDs.
+
+**Schutzregeln:** Systemrollen sind nicht änderbar oder löschbar. Niemand vergibt Rechte, die er selbst nicht hat. Mindestens eine Person behält „Nutzer & Rollen verwalten“. Eine Rolle lässt sich nur löschen, wenn sie niemandem zugewiesen ist. Rollen-Anlage, -Änderung, -Löschung und jeder Rollenwechsel eines Nutzers stehen im Audit-Log. Rechteänderungen wirken beim nächsten Request, ohne neue Anmeldung.
+
+**Migrationen:** `20261213100000_role_modeler` (Enum-Wert, eigene Migration wegen PostgreSQL) und `20261213100100_access_roles` (Tabelle `AccessRole`, Spalte `User.customRoleId`). Die Demo-Seeds bleiben bei drei Demo-Nutzern.
+
 ### Browser-Sitzung im httpOnly-Cookie (#131, 30.11.2026)
 
 Der Browser bewahrt das Token nicht mehr im `localStorage` auf. Login und Registrierung setzen das Cookie `eam_session` (`HttpOnly`, `SameSite=Strict`, `Path=/api`, `Max-Age` = 8 Stunden wie das JWT). JavaScript kann es nicht lesen; der Browser schickt es bei API-Aufrufen selbst mit. Ein beim Start noch vorhandener alter `localStorage`-Eintrag `eam.auth.token` wird gelöscht. Nach dem Deployment melden sich alle einmal neu an.

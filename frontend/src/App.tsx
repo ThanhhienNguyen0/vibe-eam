@@ -22,12 +22,13 @@ import MetamodelView from "./MetamodelView";
 import { sidebarApi } from "./Sidebar/sidebarApi";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 import { ApiError, authApi, clearAuthToken, type AuthUser } from "./authApi";
-import { AccessContext, canOpenArea, ROLE_DESCRIPTIONS, ROLE_LABELS, useAccess } from "./access";
+import { AccessContext, canOpenArea, displayRoleName, isRole, ROLE_DESCRIPTIONS, useAccess } from "./access";
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
+import { forgetSessionOwnership } from "./ownership";
 import { useUnsavedGuard } from "./unsavedChanges";
 import { modelUndo, useNextUndo } from "./modelUndo";
 import { isUndoShortcut, undoMessage, UNDO_SHORTCUT } from "./undoStack";
@@ -40,7 +41,7 @@ export default function App() {
 
   useEffect(() => {
     // #117: unsaved writes of this login must never be re-sent under another login.
-    const unauthorized = () => { saveTracker.reset(); clearAuthToken(); setUser(null); setCheckingAuth(false); };
+    const unauthorized = () => { saveTracker.reset(); forgetSessionOwnership(); clearAuthToken(); setUser(null); setCheckingAuth(false); };
     window.addEventListener("eam:unauthorized", unauthorized);
     // #131: altes Token aus dem localStorage entfernen; die Sitzung prüft der Server anhand des Cookies.
     clearAuthToken();
@@ -70,7 +71,7 @@ export default function App() {
     // Nach einer Anmeldung über das Formular stammt die Adresse womöglich noch von jemand anderem
     // (z. B. Admin war zuletzt in der Nutzerverwaltung) – dann ohne Rechte-Meldung zur Startseite.
     const link = parseDeepLink(window.location.pathname, window.location.search);
-    if (link.kind === "area" && !canOpenArea(result.user.role, link.area)) window.history.replaceState(null, "", "/");
+    if (link.kind === "area" && !canOpenArea(result.user, link.area)) window.history.replaceState(null, "", "/");
     setUser(result.user);
   }} />;
 
@@ -79,11 +80,13 @@ export default function App() {
     // Die nächste Person beginnt auf der Startseite, nicht im Bereich der vorherigen Sitzung.
     window.history.replaceState(null, "", "/");
     saveTracker.reset();
+    forgetSessionOwnership();
     clearAuthToken();
     setUser(null);
   }
 
-  return <AccessContext.Provider value={user.role}><EamWorkspace key={user.role} user={user} onLogout={logout} onRoleChanged={refreshUser} /></AccessContext.Provider>;
+  // #152: Bei geänderter Rolle oder geänderten Rechten wird der Arbeitsbereich neu aufgebaut.
+  return <AccessContext.Provider value={user}><EamWorkspace key={`${user.role}|${user.permissions.join(",")}`} user={user} onLogout={logout} onRoleChanged={refreshUser} /></AccessContext.Provider>;
 }
 
 export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser; onLogout: () => void; onRoleChanged: () => void }) {
@@ -128,7 +131,8 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       setSidebarSelection(next);
     };
     if (same) {
-      apply();
+      // Auswahl bleibt – ungespeicherte Entwürfe auf einer Seite (z. B. Rollen-Editor) trotzdem abfragen.
+      void guardUnsaved(apply, { pageOnly: true });
       return;
     }
     void guardUnsaved(apply).then((changed) => {
@@ -229,7 +233,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       setFocusRequest(null);
       setViewRequest(null);
       setSidebarSelection(null);
-      const allowed = !!result.catalogId || (!!result.area && canOpenArea(user.role, result.area));
+      const allowed = !!result.catalogId || (!!result.area && canOpenArea(user, result.area));
       if (!allowed) {
         setLinkMessage({ kind: "error", text: "Für diesen Bereich fehlen dir die Rechte. Du siehst jetzt die Diagrammübersicht." });
         window.history.replaceState(null, "", "/");
@@ -255,7 +259,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
       setViewRequest(null);
     }
     setSidebarSelection(selection);
-  }, [user.role]);
+  }, [user]);
 
   // Start-Link auswerten, sobald die Daten da sind (auch nach dem Login: die Adresse bleibt erhalten).
   useEffect(() => {
@@ -468,11 +472,11 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
           )}
           <span className="account-identity"><strong>{user.name ?? user.email}</strong><small>{user.companyName}</small></span>
           <details className="account-role-info">
-            <summary>{ROLE_LABELS[user.role]}</summary>
+            <summary>{displayRoleName(user)}</summary>
             <div>
-              <strong>Deine Rolle: {ROLE_LABELS[user.role]}</strong>
-              <p>{ROLE_DESCRIPTIONS[user.role]}</p>
-              <p>{user.role === "Admin" ? "Rollen vergibst du unter Nutzerverwaltung." : "Rollen werden von einem Admin unter Nutzerverwaltung vergeben."}</p>
+              <strong>Deine Rolle: {displayRoleName(user)}</strong>
+              <p>{user.systemRole && isRole(user.role) ? ROLE_DESCRIPTIONS[user.role] : "Eigene Rolle deiner Firma mit individuell vergebenen Rechten."}</p>
+              <p>{canOpenArea(user, "users") ? "Rollen vergibst du unter Nutzerverwaltung." : "Rollen werden von einem Admin unter Nutzerverwaltung vergeben."}</p>
             </div>
           </details>
           <button type="button" onClick={onLogout} title="Abmelden"><LogOut size={16} /> Abmelden</button>
@@ -539,6 +543,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
               onSelectComponent={(id) => changeSelection({ kind: "component", id })}
               onSelectConnection={(id) => changeSelection({ kind: "connection", id })}
               selectionResync={selectionResync}
+              ownedIds={sidebarState.ownedIds}
               onClose={() => setActiveDiagramId(null)}
               focusRequest={focusRequest}
               viewRequest={viewRequest}
@@ -565,7 +570,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
           ) : workspaceView === "audit" && canReadAudit ? (
             <AuditLogView />
           ) : workspaceView === "users" && canManageUsers ? (
-            <UserManagement onRoleChanged={onRoleChanged} />
+            <UserManagement onRoleChanged={onRoleChanged} componentTypes={sidebarState.componentTypes} connectionTypes={sidebarState.connectionTypes} />
           ) : workspaceView === "metamodel" && canManageMetamodel ? (
             <MetamodelView sidebarState={sidebarState} onStateChange={setSidebarState} />
           ) : (

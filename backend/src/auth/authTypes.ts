@@ -1,4 +1,15 @@
-import type { Role } from "./policy.js";
+import type { Grant, Role } from "./policy.js";
+
+/** #152: eigene Rolle einer Firma (die Systemrollen stehen im Code, siehe policy.ts). */
+export interface CustomRole {
+  id: string;
+  name: string;
+  description: string;
+  grants: Grant[];
+  version: number;
+  /** Wie viele Nutzer die Rolle haben (nur in Listen gefüllt). */
+  userCount?: number;
+}
 
 export interface StoredUser {
   id: string;
@@ -7,7 +18,9 @@ export interface StoredUser {
   name: string | null;
   companyId: string;
   companyName: string;
+  /** Systemrolle; bei einer eigenen Rolle immer „Viewer“ als sichere Basis. */
   role: Role;
+  customRole?: Pick<CustomRole, "id" | "name" | "grants"> | null;
 }
 
 export interface PublicUser {
@@ -16,7 +29,14 @@ export interface PublicUser {
   name: string | null;
   companyId: string;
   companyName: string;
-  role: Role;
+  /** Systemrolle („Admin“ …) oder ID der eigenen Rolle. */
+  role: string;
+  /** Anzeigename der Rolle. */
+  roleName: string;
+  /** true bei Admin/Architect/Modeler/Viewer. */
+  systemRole: boolean;
+  /** Effektive Rechte (für die Oberfläche; geprüft wird immer auf dem Server). */
+  permissions: Grant[];
 }
 
 export interface AuthRepository {
@@ -39,12 +59,23 @@ export interface LocalUserInput {
   email: string;
   passwordHash: string;
   name: string | null;
-  role: Role;
+  /** Systemrolle oder ID einer eigenen Rolle. */
+  role: string;
+}
+
+export interface RoleInput {
+  name: string;
+  description: string;
+  grants: Grant[];
 }
 
 /** Implementations lock the company, then recheck the actor and last-admin invariant. */
 export interface UserRepository {
   listCompanyUsers(companyId: string): Promise<PublicUser[]>;
   createLocalUser(actorId: string, companyId: string, input: LocalUserInput): Promise<PublicUser>;
-  changeRole(actorId: string, companyId: string, userId: string, role: Role): Promise<PublicUser>;
+  changeRole(actorId: string, companyId: string, userId: string, role: string): Promise<PublicUser>;
+  listRoles(companyId: string): Promise<CustomRole[]>;
+  createRole(actorId: string, companyId: string, input: RoleInput): Promise<CustomRole>;
+  updateRole(actorId: string, companyId: string, roleId: string, input: RoleInput, expectedVersion: number): Promise<CustomRole>;
+  deleteRole(actorId: string, companyId: string, roleId: string, expectedVersion: number): Promise<void>;
 }

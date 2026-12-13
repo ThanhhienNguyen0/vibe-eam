@@ -1,4 +1,3 @@
-import type { Role } from "./access";
 
 export interface AuthUser {
   id: string;
@@ -6,7 +5,12 @@ export interface AuthUser {
   name: string | null;
   companyId: string;
   companyName: string;
-  role: Role;
+  /** Systemrolle („Admin“ …) oder ID der eigenen Rolle (#152). */
+  role: string;
+  roleName: string;
+  systemRole: boolean;
+  /** Effektive Rechte – die Oberfläche blendet danach aus, geprüft wird auf dem Server. */
+  permissions: string[];
 }
 
 interface AuthResult {

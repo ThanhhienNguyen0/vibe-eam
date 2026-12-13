@@ -59,6 +59,7 @@ import {
 import { isRectVisible, paletteAfterResize } from "./viewportFit";
 import { explainValidation, type ExplainedIssue } from "./validationExplain";
 import { diagramUndoEntry, modelUndo } from "./modelUndo";
+import { isOwnedByMe } from "./ownership";
 
 import { edgeSides, type Side } from "./edgeRouting";
 import { GRID_SIZE as GRID_BG, changedNodeLayout, fallbackPosition, findFreePosition, shapeDefaultSize, snapPoint, type Rect } from "./diagramLayout";
@@ -126,6 +127,8 @@ interface Props {
   selectedElementId?: string | null;
   /** #110: ändert sich, wenn ein Auswahlwechsel abgebrochen wurde – die Fläche zeigt dann wieder das Panel-Element. */
   selectionResync?: number;
+  /** #152: IDs der Elemente, die die angemeldete Person angelegt hat („Eigene löschen“). */
+  ownedIds?: string[];
 }
 
 interface Suggestion {
@@ -1022,9 +1025,12 @@ function DiagramEditorInner({
   viewRequest,
   onViewChange,
   selectedElementId = null,
-  selectionResync = 0
+  selectionResync = 0,
+  ownedIds
 }: Props) {
-  const { canWrite: roleCanWrite } = useAccess();
+  const access = useAccess();
+  // #152: Diagramm bearbeiten (Layout, Hinzufügen, Entfernen) braucht das Diagramm-Recht.
+  const roleCanWrite = access.can("diagram", "update");
   const confirm = useConfirm();
   const [viewpointFilterId, setViewpointFilterId] = useState(diagram.viewpointId ?? "");
   const localPreviewActive = isLocalViewpointPreview(diagram, viewpointFilterId || undefined);
@@ -1293,7 +1299,11 @@ function DiagramEditorInner({
       const tgtComp = components.find((c) => c.id === targetId);
       if (!srcComp || !tgtComp) return;
 
-      const allowed = getAllowedConnectionTypes(sidebarState, srcComp.componentTypeId, tgtComp.componentTypeId, activeViewpoint?.id);
+      const ruleAllowed = getAllowedConnectionTypes(sidebarState, srcComp.componentTypeId, tgtComp.componentTypeId, activeViewpoint?.id);
+      // #152: Neue Verbindungen nur mit Anlegen-Recht am Typ; eine vorhandene darf immer ins Diagramm.
+      const exists = (ct: ConnectionType) => connections.some((item) =>
+        item.sourceComponentId === sourceId && item.targetComponentId === targetId && item.connectionTypeId === ct.id);
+      const allowed = ruleAllowed.filter((ct) => access.can("connection", "create", ct.id) || exists(ct));
 
       // Spezifischere Typen (mit eingeschränkten Quell-/Ziel-Listen) gewinnen
       // gegenüber Catch-all-Typen ohne Einschränkungen.
@@ -1301,7 +1311,9 @@ function DiagramEditorInner({
         (ct.allowedSourceTypeIds.length > 0 ? 1 : 0) + (ct.allowedTargetTypeIds.length > 0 ? 1 : 0);
       const connType = [...allowed].sort((a, b) => specificity(b) - specificity(a))[0];
       if (!connType) {
-        setError("Diese Verbindung ist nicht erlaubt: Für diese Kombination aus Quelle und Ziel gibt es keine Verbindungsregel im Metamodell.");
+        setError(ruleAllowed.length > 0
+          ? access.why("connection", "create", ruleAllowed[0].name)
+          : "Diese Verbindung ist nicht erlaubt: Für diese Kombination aus Quelle und Ziel gibt es keine Verbindungsregel im Metamodell.");
         return;
       }
 
@@ -1338,7 +1350,7 @@ function DiagramEditorInner({
         setError(err instanceof Error ? err.message : "Verbindung konnte nicht erstellt werden.");
       }
     },
-    [activeViewpoint, canWrite, components, diagram, onConnectionCreated, onDiagramChange, runMutation, sidebarState]
+    [access, activeViewpoint, canWrite, components, connections, diagram, onConnectionCreated, onDiagramChange, runMutation, sidebarState]
   );
 
   const onConnect = useCallback(
@@ -1545,6 +1557,11 @@ function DiagramEditorInner({
       const typeId = e.dataTransfer.getData(COMPONENT_TYPE_DRAG_MIME);
       if (typeId) {
         e.preventDefault();
+        // #152: Komponenten dieses Typs anlegen darf nicht jede Rolle.
+        if (!access.can("component", "create", typeId)) {
+          setError(access.why("component", "create", componentTypes.find((item) => item.id === typeId)?.name));
+          return;
+        }
         // Nicht erlaubter Typ: sofort erklären, statt erst nach dem Ausfüllen des Dialogs (Meldung lag dahinter).
         if (activeViewpoint && activeVisibleTypeIds && !activeVisibleTypeIds.has(typeId)) {
           const type = componentTypes.find((item) => item.id === typeId);
@@ -2321,13 +2338,15 @@ function DiagramEditorInner({
           >
             <X size={14} /> Aus Diagramm entfernen
           </button>
-          <button
-            className="diagram-context-item danger"
-            title="Element endgültig löschen; es verschwindet aus allen Diagrammen."
-            onClick={() => deleteFromRepository(contextMenu.nodeId)}
-          >
-            <Trash2 size={14} /> Aus Repository löschen…
-          </button>
+          {access.canRemove("component", contextComp?.componentTypeId, !!contextComp && isOwnedByMe(contextComp.id, ownedIds)) && (
+            <button
+              className="diagram-context-item danger"
+              title="Element endgültig löschen; es verschwindet aus allen Diagrammen."
+              onClick={() => deleteFromRepository(contextMenu.nodeId)}
+            >
+              <Trash2 size={14} /> Aus Repository löschen…
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -20,6 +20,7 @@ model Company {
   architectureModel   ArchitectureModel?
   auditLogEntries     AuditLogEntry[]
   catalogs            Catalog[]
+  accessRoles         AccessRole[]
   /// False until the starter catalogs were stored once (so deleted starters never reappear).
   catalogsInitialized Boolean              @default(false)
   /// Monotonic runtime revision for whole-company previews/imports. Not a model-format version.
@@ -33,6 +34,7 @@ model Company {
 enum Role {
   Admin
   Architect
+  Modeler
   Viewer
 }
 
@@ -43,10 +45,32 @@ model User {
   name         String?
   companyId    String
   role         Role     @default(Viewer)
+  /// #152: eigene Rolle der Firma; gesetzt hat sie Vorrang vor `role` (dann immer „Viewer“ als sichere Basis).
+  customRoleId String?
+  customRole   AccessRole? @relation(fields: [customRoleId], references: [id], onDelete: Restrict)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
+  @@index([companyId])
+  @@index([customRoleId])
+}
+
+/// #152: von Admins angelegte Rolle mit frei gewählten Rechten (Ressource:Aktion[:Typ]).
+model AccessRole {
+  id          String   @id @default(uuid())
+  companyId   String
+  name        String
+  description String   @default("")
+  /// Liste der Rechte, z. B. ["component:create:*", "diagram:update"].
+  grants      Json     @default("[]")
+  version     Int      @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  users       User[]
+
+  @@unique([companyId, name])
   @@index([companyId])
 }
 

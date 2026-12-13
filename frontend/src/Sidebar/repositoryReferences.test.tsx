@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { normalizeComponentName as backendNormalize } from "../../../backend/src/Sidebar/componentDuplicates";
-import { AccessContext } from "../access";
+import { AccessContext, systemAccess } from "../access";
 import SidebarPanels from "./SidebarPanels";
 import {
   deleteComponentConfirmation,
@@ -60,7 +60,7 @@ describe("REQ-02 duplicate detection in the UI", () => {
       ...state,
       componentTypes: [...state.componentTypes, { id: "app-2", name: " application ", description: "", color: "#fff", icon: "", customPropertyKeys: [] }]
     };
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Admin">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Admin")}>
       <SidebarPanels selection={{ kind: "componentType", id: "app-2" }} sidebarState={withTypes} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
     expect(html).toContain("Mögliches Duplikat");
@@ -74,7 +74,7 @@ describe("REQ-02 duplicate detection in the UI", () => {
       components: [...state.components, { id: "fresh", name: "erp", componentTypeId: "cap", description: "", properties: {} }]
     };
     expect(findSameNameInOtherTypes(fresh.components, fresh.components[4], "fresh").map((item) => item.id)).toEqual(["erp"]);
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Architect">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Architect")}>
       <SidebarPanels selection={{ kind: "component", id: "fresh" }} sidebarState={fresh} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
     expect(html).toContain("Gleicher Name bei anderem Typ");
@@ -88,7 +88,7 @@ describe("REQ-02 duplicate detection in the UI", () => {
   });
 
   it("shows the hint with a link and the option to use the existing element", () => {
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Architect">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Architect")}>
       <SidebarPanels selection={{ kind: "component", id: "crm-copy" }} sidebarState={state} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
     expect(html).toContain("Mögliches Duplikat");
@@ -128,12 +128,36 @@ describe("REQ-03 single source of truth", () => {
   });
 
   it("renders the 'Verwendet in' list in the properties panel", () => {
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Viewer">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Viewer")}>
       <SidebarPanels selection={{ kind: "component", id: "crm" }} sidebarState={state} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
     expect(html).toContain("Verwendet in");
     expect(html).toContain("Kontext");
     expect(html).toContain("Landschaft");
     expect(html).not.toContain("Finanzen");
+  });
+});
+
+describe("local state after deleting from the repository", () => {
+  it("advances the version of every affected diagram, like the server does", async () => {
+    const { removeComponentFromState, removeConnectionFromState } = await import("./repositoryReferences");
+    const base: SidebarState = {
+      metamodel: { id: "mm", name: "", description: "", version: "1", isActive: true, createdAt: "", updatedAt: "" },
+      componentTypes: [], connectionTypes: [], connectionRules: [], viewpoints: [], viewpointRules: [], validationRules: [], catalogs: [],
+      components: [
+        { id: "a", name: "A", componentTypeId: "t", description: "", properties: {} },
+        { id: "b", name: "B", componentTypeId: "t", description: "", properties: {} }
+      ],
+      connections: [{ id: "ab", name: "", connectionTypeId: "u", sourceComponentId: "a", targetComponentId: "b", description: "" }],
+      diagrams: [
+        { id: "with", version: 4, name: "", description: "", componentIds: ["a", "b"], connectionIds: ["ab"], positions: { a: { x: 0, y: 0 } } },
+        { id: "without", version: 7, name: "", description: "", componentIds: ["b"], connectionIds: [], positions: {} }
+      ]
+    };
+    const afterComponent = removeComponentFromState(base, "a");
+    expect(afterComponent.diagrams.map((item) => item.version)).toEqual([5, 7]);
+    expect(afterComponent.diagrams[0].componentIds).toEqual(["b"]);
+    const afterConnection = removeConnectionFromState(base, "ab");
+    expect(afterConnection.diagrams.map((item) => item.version)).toEqual([5, 7]);
   });
 });
