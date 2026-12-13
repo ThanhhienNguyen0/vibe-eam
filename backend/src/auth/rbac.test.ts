@@ -25,7 +25,7 @@ function fixture() {
     createCompanyUser: vi.fn(), findUserByEmail: vi.fn(),
     findUserById: async (id) => users.find((user) => user.id === id) ?? null
   };
-  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn(), listRoles: vi.fn(async () => []), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn() };
+  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn(), listRoles: vi.fn(async () => []), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(), setActive: vi.fn(), startPreview: vi.fn() };
   const app = createApp({ jwtSecret: secret, authRepository: repository, userRepository: administration });
   return { users, repository, app };
 }

@@ -13,7 +13,7 @@ import type {
   Viewpoint
 } from "./sidebarTypes";
 import type { DiagramValidationResult } from "./metamodelRules";
-import { apiRequest } from "../authApi";
+import { apiRequest, assertWritable, previewMode } from "../authApi";
 import { saveTracker } from "../saveTracker";
 import { rememberCreated } from "../ownership";
 
@@ -21,6 +21,12 @@ const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(
 
 /** #117: every write goes through the save tracker, reads do not. */
 function request<T>(url: string, init?: RequestInit): Promise<T> {
+  // #155: In „Ansicht als …“ gar nicht erst als Speichervorgang zählen (kein „Speichern fehlgeschlagen“).
+  try {
+    assertWritable(url, init?.method);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   const isWrite = (init?.method ?? "GET").toUpperCase() !== "GET";
   return isWrite ? saveTracker.track(() => apiRequest<T>(url, init)) : apiRequest<T>(url, init);
 }
@@ -49,8 +55,8 @@ export const sidebarApi = {
     const [state, folderTree, mine] = await Promise.all([
       request<SidebarState>(`${BASE}/`),
       request<FolderTree>(`${BASE}/folders`).catch(() => undefined),
-      // #152: was die Person selbst angelegt hat (für „Eigene löschen“)
-      request<{ ids: string[] }>(`${BASE}/mine`).catch(() => undefined)
+      // #152: was die Person selbst angelegt hat (für „Eigene löschen“); in „Ansicht als …“ die der Person
+      previewMode() ? Promise.resolve({ ids: previewMode()!.ownedIds }) : request<{ ids: string[] }>(`${BASE}/mine`).catch(() => undefined)
     ]);
     return { ...state, ...(folderTree ? { folderTree } : {}), ...(mine ? { ownedIds: mine.ids } : {}) };
   },

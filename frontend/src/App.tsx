@@ -1,6 +1,6 @@
 import ResizablePanel from "./ResizablePanel";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
+import { AlertTriangle, Eye, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
 import {
   absoluteLink,
   buildDeepLinkPath,
@@ -21,7 +21,7 @@ import CreateElementDialog from "./Sidebar/CreateElementDialog";
 import MetamodelView from "./MetamodelView";
 import { sidebarApi } from "./Sidebar/sidebarApi";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
-import { ApiError, authApi, clearAuthToken, type AuthUser } from "./authApi";
+import { API_ROOT, ApiError, apiRequest, authApi, clearAuthToken, setPreviewMode, type AuthUser } from "./authApi";
 import { AccessContext, canOpenArea, displayRoleName, isRole, ROLE_DESCRIPTIONS, useAccess } from "./access";
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
@@ -38,6 +38,8 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authError, setAuthError] = useState("");
+  /** #155: „Ansicht als …“ – die Oberfläche zeigt Rechte und Sicht dieser Person, nur lesend. */
+  const [preview, setPreview] = useState<AuthUser | null>(null);
 
   useEffect(() => {
     // #117: unsaved writes of this login must never be re-sent under another login.
@@ -75,7 +77,26 @@ export default function App() {
     setUser(result.user);
   }} />;
 
+  async function startPreview(target: AuthUser): Promise<void> {
+    const result = await apiRequest<{ user: AuthUser; ownedIds: string[] }>(`${API_ROOT}/users/${encodeURIComponent(target.id)}/preview`, { method: "POST" });
+    setPreviewMode({ userId: result.user.id, ownedIds: result.ownedIds });
+    modelUndo.clear();
+    forgetSessionOwnership();
+    window.history.replaceState(null, "", "/");
+    setPreview(result.user);
+  }
+
+  function stopPreview() {
+    setPreviewMode(null);
+    modelUndo.clear();
+    forgetSessionOwnership();
+    window.history.replaceState(null, "", "/users");
+    setPreview(null);
+  }
+
   async function logout() {
+    setPreviewMode(null);
+    setPreview(null);
     try { await authApi.logout(); } catch { /* Stateless logout remains local even if the request fails. */ }
     // Die nächste Person beginnt auf der Startseite, nicht im Bereich der vorherigen Sitzung.
     window.history.replaceState(null, "", "/");
@@ -86,10 +107,42 @@ export default function App() {
   }
 
   // #152: Bei geänderter Rolle oder geänderten Rechten wird der Arbeitsbereich neu aufgebaut.
-  return <AccessContext.Provider value={user}><EamWorkspace key={`${user.role}|${user.permissions.join(",")}`} user={user} onLogout={logout} onRoleChanged={refreshUser} /></AccessContext.Provider>;
+  // #155: In „Ansicht als …“ gelten Rolle und Rechte der angesehenen Person.
+  const shown = preview ?? user;
+  return <AccessContext.Provider value={shown}>
+    {preview && <PreviewBanner person={preview} onStop={stopPreview} />}
+    <EamWorkspace
+      key={`${preview ? `preview:${preview.id}` : "self"}|${shown.role}|${shown.permissions.join(",")}`}
+      user={shown}
+      currentUserId={user.id}
+      onLogout={logout}
+      onRoleChanged={refreshUser}
+      onPreview={startPreview}
+    />
+  </AccessContext.Provider>;
 }
 
-export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser; onLogout: () => void; onRoleChanged: () => void }) {
+/** #155: Hinweis, solange „Ansicht als …“ läuft – mit Ausstieg. */
+function PreviewBanner({ person, onStop }: { person: AuthUser; onStop: () => void }) {
+  return (
+    <div className="preview-banner" role="status">
+      <Eye size={16} aria-hidden="true" />
+      <span>
+        <strong>Ansicht als {person.name ?? person.email}</strong> · Rolle „{displayRoleName(person)}“ · nur lesend, es wird nichts gespeichert
+      </span>
+      <button type="button" onClick={onStop}>Ansicht beenden</button>
+    </div>
+  );
+}
+
+export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, currentUserId }: {
+  user: AuthUser;
+  onLogout: () => void;
+  onRoleChanged: () => void;
+  /** #155: „Ansicht als …“ starten (nur für Nutzerverwaltung). */
+  onPreview?: (target: AuthUser) => Promise<void>;
+  currentUserId?: string;
+}) {
   const { canWrite, canManageMetamodel, canManageUsers, canReadAudit } = useAccess();
   const [sidebarState, setSidebarState] = useState<SidebarState>({
     metamodel: {
@@ -570,7 +623,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged }: { user: AuthUser
           ) : workspaceView === "audit" && canReadAudit ? (
             <AuditLogView />
           ) : workspaceView === "users" && canManageUsers ? (
-            <UserManagement onRoleChanged={onRoleChanged} componentTypes={sidebarState.componentTypes} connectionTypes={sidebarState.connectionTypes} />
+            <UserManagement onRoleChanged={onRoleChanged} onPreview={onPreview} currentUserId={currentUserId ?? user.id} componentTypes={sidebarState.componentTypes} connectionTypes={sidebarState.connectionTypes} />
           ) : workspaceView === "metamodel" && canManageMetamodel ? (
             <MetamodelView sidebarState={sidebarState} onStateChange={setSidebarState} />
           ) : (

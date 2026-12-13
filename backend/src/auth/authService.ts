@@ -96,6 +96,7 @@ export class AuthService {
       throw new AuthHttpError(401, "Invalid email or password.");
     }
     if (!isRole(user.role)) throw new AuthHttpError(403, "No valid role assigned.");
+    if (user.active === false) throw new AuthHttpError(403, "Dieses Konto ist deaktiviert. Wende dich an einen Admin.");
     return { token: this.tokenFor(user), user: publicUser(user) };
   }
 

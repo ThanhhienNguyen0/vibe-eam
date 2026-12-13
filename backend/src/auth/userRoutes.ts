@@ -28,6 +28,17 @@ export function createUserRouter(repository: UserRepository): Router {
       res.json(await repository.changeRole(req.user!.userId, req.user!.companyId, req.params.id, roleRef(req.body?.role)));
     } catch (error) { next(error); }
   });
+  // #155: aktivieren/deaktivieren
+  router.patch("/:id/status", async (req, res, next) => {
+    try {
+      if (typeof req.body?.active !== "boolean") throw new AuthHttpError(400, "„active“ muss true oder false sein.");
+      res.json(await repository.setActive(req.user!.userId, req.user!.companyId, req.params.id, req.body.active));
+    } catch (error) { next(error); }
+  });
+  // #155: „Ansicht als …“ (nur lesend; der Start wird protokolliert)
+  router.post("/:id/preview", async (req, res, next) => {
+    try { res.json(await repository.startPreview(req.user!.userId, req.user!.companyId, req.params.id)); } catch (error) { next(error); }
+  });
   return router;
 }
 

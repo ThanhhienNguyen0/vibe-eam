@@ -293,6 +293,44 @@ describe.skipIf(!url)("#152 eigene Rollen mit Rechten je Typ (echtes PostgreSQL)
     expect(entries.some((entry) => entry.entityType === "user" && entry.summary.includes("„Diagrammpflege“"))).toBe(true);
   });
 
+  it("#155 deactivates accounts immediately, but never oneself", async () => {
+    const admin = await company();
+    const member = await addUser(admin.token, "Architect");
+    const status = (userId: string, active: boolean, token = admin.token) =>
+      request(app).patch(`/api/users/${userId}/status`).set(auth(token)).send({ active });
+    expect((await status(member.user.id, false)).body).toMatchObject({ active: false });
+    // Laufende Sitzung endet, neue Anmeldung wird abgelehnt.
+    expect((await request(app).get("/api/auth/me").set(auth(member.token))).status).toBe(401);
+    const login = await request(app).post("/api/auth/login").send({ email: (await request(app).get("/api/users").set(auth(admin.token))).body.find((u: { id: string }) => u.id === member.user.id).email, password });
+    expect(login.status).toBe(403);
+    expect(login.body.error).toContain("deaktiviert");
+    expect((await status(member.user.id, true)).body).toMatchObject({ active: true });
+    expect((await request(app).get("/api/auth/me").set(auth(member.token))).status).toBe(200);
+    // Nicht sich selbst; ein weiterer Admin darf den ersten deaktivieren, solange ein Admin bleibt.
+    expect((await status(admin.user.id, false)).status).toBe(409);
+    const second = await addUser(admin.token, "Admin");
+    expect((await status(admin.user.id, false, second.token)).status).toBe(200);
+    expect((await status(second.user.id, false, second.token)).status).toBe(409);
+    // Ohne Verwaltungsrecht: kein Zugriff.
+    const other = await addUser(second.token, "Modeler");
+    expect((await status(second.user.id, false, other.token)).status).toBe(403);
+  });
+
+  it("#155 opens „Ansicht als …“ with the person's rights and own elements and audits it", async () => {
+    const admin = await company();
+    const { typeA } = await model(admin.token);
+    const modeler = await addUser(admin.token, "Modeler");
+    const created = await request(app).post("/api/sidebar/components").set(auth(modeler.token)).send({ name: "Vom Modellierer", componentTypeId: typeA.id });
+    const preview = await request(app).post(`/api/users/${modeler.user.id}/preview`).set(auth(admin.token));
+    expect(preview.status).toBe(200);
+    expect(preview.body.user).toMatchObject({ role: "Modeler", active: true });
+    expect(preview.body.user.permissions).toContain("component:deleteOwn:*");
+    expect(preview.body.ownedIds).toEqual([created.body.id]);
+    const entries = ((await request(app).get("/api/sidebar/audit-log").set(auth(admin.token))).body as { items: Array<{ action: string; summary: string }> }).items;
+    expect(entries.some((entry) => entry.action === "view" && entry.summary.includes("Ansicht als"))).toBe(true);
+    expect((await request(app).post(`/api/users/${admin.user.id}/preview`).set(auth(modeler.token))).status).toBe(403);
+  });
+
   it("rejects unknown rights, foreign type ids and system role names", async () => {
     const admin = await company();
     expect((await request(app).post("/api/roles").set(auth(admin.token)).send({ name: "X", grants: ["root:everything"] })).status).toBe(400);

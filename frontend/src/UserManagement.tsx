@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Copy, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Copy, Eye, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserCheck, UserX } from "lucide-react";
 import { API_ROOT, apiRequest, type AuthUser } from "./authApi";
 import { ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS, displayRoleName, useAccess, type Role } from "./access";
 import { systemRoleGrants, type Grant } from "../../backend/src/auth/policy";
@@ -21,6 +21,10 @@ interface TypeRef { id: string; name: string }
 
 interface Props {
   onRoleChanged: () => void;
+  /** #155: „Ansicht als …“ starten. */
+  onPreview?: (target: AuthUser) => Promise<void>;
+  /** Die angemeldete Person (sich selbst kann man nicht deaktivieren). */
+  currentUserId?: string;
   componentTypes?: TypeRef[];
   connectionTypes?: TypeRef[];
 }
@@ -35,7 +39,7 @@ interface Draft {
 
 const systemLabel = (role: Role) => ROLE_LABELS[role].replace(" (nur lesen)", "");
 
-export default function UserManagement({ onRoleChanged, componentTypes = [], connectionTypes = [] }: Props) {
+export default function UserManagement({ onRoleChanged, onPreview, currentUserId, componentTypes = [], connectionTypes = [] }: Props) {
   const { canManageUsers } = useAccess();
   const confirm = useConfirm();
   const [users, setUsers] = useState<AuthUser[]>([]);
@@ -48,6 +52,8 @@ export default function UserManagement({ onRoleChanged, componentTypes = [], con
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** #155: Nutzer, dessen effektive Rechte aufgeklappt sind. */
+  const [openRights, setOpenRights] = useState<string | null>(null);
 
   useEffect(() => {
     if (!canManageUsers) return;
@@ -83,6 +89,28 @@ export default function UserManagement({ onRoleChanged, componentTypes = [], con
       onRoleChanged();
     } catch (e) { setError(e instanceof Error ? e.message : "Rolle konnte nicht geändert werden."); }
     finally { setBusy(false); }
+  }
+
+  async function setActive(user: AuthUser, active: boolean) {
+    if (!active && !await confirm({
+      title: `${user.name ?? user.email} deaktivieren?`,
+      message: "Die Person kann sich danach nicht mehr anmelden, eine laufende Sitzung endet sofort. Ihre bisherigen Änderungen bleiben im Protokoll erhalten. Du kannst das Konto jederzeit wieder aktivieren.",
+      confirmLabel: "Deaktivieren",
+      tone: "danger"
+    })) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const updated = await apiRequest<AuthUser>(`${API_ROOT}/users/${encodeURIComponent(user.id)}/status`, { method: "PATCH", body: JSON.stringify({ active }) });
+      setUsers((previous) => previous.map((entry) => entry.id === updated.id ? updated : entry));
+      setNotice(`${updated.email} ist ${active ? "wieder aktiv" : "deaktiviert"}.`);
+    } catch (e) { setError(e instanceof Error ? e.message : "Status konnte nicht geändert werden."); }
+    finally { setBusy(false); }
+  }
+
+  async function preview(user: AuthUser) {
+    if (!onPreview) return;
+    setBusy(true); setError("");
+    try { await onPreview(user); } catch (e) { setError(e instanceof Error ? e.message : "„Ansicht als …“ konnte nicht geöffnet werden."); setBusy(false); }
   }
 
   async function saveRole(next: Draft): Promise<boolean> {
@@ -196,13 +224,45 @@ export default function UserManagement({ onRoleChanged, componentTypes = [], con
     )}
 
     <h3>Nutzer</h3>
-    <table className="um-users"><thead><tr><th>Name</th><th>E-Mail</th><th>Rolle</th></tr></thead><tbody>
-      {users.map((user) => <tr key={user.id}><td>{user.name ?? "—"}</td><td>{user.email}</td><td>
-        <select aria-label={`Rolle für ${user.email}`} disabled={busy} value={user.role} onChange={(e) => void changeRole(user, e.target.value)}>
-          {roleOptions}
-        </select>
-      </td></tr>)}
+    <div className="um-table-wrap">
+    <table className="um-users"><thead><tr><th>Name</th><th>E-Mail</th><th>Rolle</th><th>Status</th><th><span className="sb-sr-only">Aktionen</span></th></tr></thead><tbody>
+      {users.map((user) => {
+        const inactive = user.active === false;
+        const self = user.id === currentUserId;
+        const rights = summarizeGrants(user.permissions);
+        return [
+          <tr key={user.id} className={inactive ? "um-inactive" : undefined}>
+            <td>{user.name ?? "—"}{self && <span className="um-badge um-self">Du</span>}</td>
+            <td>{user.email}</td>
+            <td>
+              <select aria-label={`Rolle für ${user.email}`} disabled={busy} value={user.role} onChange={(e) => void changeRole(user, e.target.value)}>
+                {roleOptions}
+              </select>
+            </td>
+            <td><span className={`um-status${inactive ? " um-status--off" : ""}`}>{inactive ? "Deaktiviert" : "Aktiv"}</span></td>
+            <td className="um-actions">
+              <button type="button" aria-expanded={openRights === user.id} onClick={() => setOpenRights(openRights === user.id ? null : user.id)}><KeyRound size={13} /> Rechte</button>
+              {!self && onPreview && <button type="button" disabled={busy || inactive} onClick={() => void preview(user)} title="Die App so sehen wie diese Person – nur lesend"><Eye size={13} /> Ansicht als</button>}
+              {!self && (inactive
+                ? <button type="button" disabled={busy} onClick={() => void setActive(user, true)}><UserCheck size={13} /> Aktivieren</button>
+                : <button type="button" className="um-danger" disabled={busy} onClick={() => void setActive(user, false)}><UserX size={13} /> Deaktivieren</button>)}
+            </td>
+          </tr>,
+          openRights === user.id && (
+            <tr key={`${user.id}-rights`} className="um-rights-row">
+              <td colSpan={5}>
+                <strong>Effektive Rechte von {user.name ?? user.email}</strong>
+                <span className="muted"> · über {user.systemRole ? "die Systemrolle" : "die eigene Rolle"} „{displayRoleName(user)}“ · lesen darf jede Rolle alles</span>
+                {rights.length > 0
+                  ? <ul className="um-summary">{rights.map((line) => <li key={line}>{line}</li>)}</ul>
+                  : <p className="muted">Nur lesen.</p>}
+              </td>
+            </tr>
+          )
+        ];
+      })}
     </tbody></table>
+    </div>
     <form className="sb-form um-create" onSubmit={create}>
       <h3>Lokalen Nutzer anlegen</h3>
       <label>Name<input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" /></label>

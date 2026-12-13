@@ -21,6 +21,8 @@ export interface StoredUser {
   /** Systemrolle; bei einer eigenen Rolle immer „Viewer“ als sichere Basis. */
   role: Role;
   customRole?: Pick<CustomRole, "id" | "name" | "grants"> | null;
+  /** #155: false = deaktiviert (keine Anmeldung, keine Requests). Fehlt bei älteren Testdaten → aktiv. */
+  active?: boolean;
 }
 
 export interface PublicUser {
@@ -37,6 +39,8 @@ export interface PublicUser {
   systemRole: boolean;
   /** Effektive Rechte (für die Oberfläche; geprüft wird immer auf dem Server). */
   permissions: Grant[];
+  /** #155: Konto aktiv? */
+  active: boolean;
 }
 
 export interface AuthRepository {
@@ -78,4 +82,8 @@ export interface UserRepository {
   createRole(actorId: string, companyId: string, input: RoleInput): Promise<CustomRole>;
   updateRole(actorId: string, companyId: string, roleId: string, input: RoleInput, expectedVersion: number): Promise<CustomRole>;
   deleteRole(actorId: string, companyId: string, roleId: string, expectedVersion: number): Promise<void>;
+  /** #155: Konto aktivieren/deaktivieren (nicht sich selbst, nicht den letzten Admin). */
+  setActive(actorId: string, companyId: string, userId: string, active: boolean): Promise<PublicUser>;
+  /** #155: „Ansicht als …“ – protokolliert den Start und liefert die Person samt ihrer eigenen Elemente. */
+  startPreview(actorId: string, companyId: string, userId: string): Promise<{ user: PublicUser; ownedIds: string[] }>;
 }

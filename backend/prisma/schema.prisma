@@ -45,6 +45,8 @@ model User {
   name         String?
   companyId    String
   role         Role     @default(Viewer)
+  /// #155: deaktivierte Konten können sich nicht anmelden; laufende Sitzungen enden beim nächsten Request.
+  active       Boolean  @default(true)
   /// #152: eigene Rolle der Firma; gesetzt hat sie Vorrang vor `role` (dann immer „Viewer“ als sichere Basis).
   customRoleId String?
   customRole   AccessRole? @relation(fields: [customRoleId], references: [id], onDelete: Restrict)

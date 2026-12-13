@@ -48,6 +48,11 @@ export function requireAuth(jwtSecret: string, repository: Pick<AuthRepository, 
         res.status(401).json({ error: "Authentication is no longer valid." });
         return;
       }
+      // #155: Deaktivierte Konten verlieren den Zugang sofort, auch mit noch gültigem Token.
+      if (user.active === false) {
+        res.status(401).json({ error: "Dieses Konto ist deaktiviert." });
+        return;
+      }
       if (!isRole(user.role) || !user.companyId) {
         res.status(403).json({ error: "No valid authorization context." });
         return;

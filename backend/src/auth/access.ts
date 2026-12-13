@@ -20,7 +20,8 @@ export function publicUser(user: StoredUser): PublicUser {
     role: access.role,
     roleName: access.roleName,
     systemRole: access.systemRole,
-    permissions: access.grants
+    permissions: access.grants,
+    active: user.active !== false
   };
 }
 

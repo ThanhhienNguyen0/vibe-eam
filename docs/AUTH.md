@@ -105,7 +105,11 @@ Rechte sind „Ressource:Aktion“, bei Komponenten und Verbindungen zusätzlich
 
 **Schutzregeln:** Systemrollen sind nicht änderbar oder löschbar. Niemand vergibt Rechte, die er selbst nicht hat. Mindestens eine Person behält „Nutzer & Rollen verwalten“. Eine Rolle lässt sich nur löschen, wenn sie niemandem zugewiesen ist. Rollen-Anlage, -Änderung, -Löschung und jeder Rollenwechsel eines Nutzers stehen im Audit-Log. Rechteänderungen wirken beim nächsten Request, ohne neue Anmeldung.
 
-**Migrationen:** `20261213100000_role_modeler` (Enum-Wert, eigene Migration wegen PostgreSQL) und `20261213100100_access_roles` (Tabelle `AccessRole`, Spalte `User.customRoleId`). Die Demo-Seeds bleiben bei drei Demo-Nutzern.
+**Nutzer deaktivieren (#155):** Statt Konten zu löschen, werden sie deaktiviert (`PATCH /api/users/:id/status`). Ein deaktiviertes Konto kann sich nicht anmelden (403), und ein noch gültiges Token wird beim nächsten Request abgewiesen (401). Man kann sich nicht selbst deaktivieren, und mindestens eine aktive Person behält „Nutzer & Rollen verwalten“. Bisherige Audit-Einträge bleiben der Person zugeordnet; Aktivieren ist jederzeit möglich.
+
+**Effektive Rechte und „Ansicht als …“ (#155):** In der Nutzerverwaltung zeigt „Rechte“ pro Person, was sie über welche Rolle darf. „Ansicht als …“ (`POST /api/users/:id/preview`, protokolliert) zeigt die App mit Rolle, Rechten und eigenen Elementen der Person. Die Vorschau ist nur lesend: Das Frontend sendet währenddessen keine schreibende Anfrage (`assertWritable`), und ein Banner zeigt den Modus mit „Ansicht beenden“.
+
+**Migrationen:** `20261213120000_user_active` (Spalte `User.active`), `20261213100000_role_modeler` (Enum-Wert, eigene Migration wegen PostgreSQL) und `20261213100100_access_roles` (Tabelle `AccessRole`, Spalte `User.customRoleId`). Die Demo-Seeds bleiben bei drei Demo-Nutzern.
 
 ### Browser-Sitzung im httpOnly-Cookie (#131, 30.11.2026)
 

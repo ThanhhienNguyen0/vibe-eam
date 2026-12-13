@@ -18,6 +18,7 @@ type UserRow = {
   name: string | null;
   companyId: string;
   role: Role;
+  active: boolean;
   company: { name: string };
   customRole: { id: string; name: string; grants: Prisma.JsonValue } | null;
 };
@@ -93,7 +94,7 @@ export class PrismaAuthRepository implements AuthRepository, UserRepository {
     // Every user/role mutation locks this row, including competing administrator demotions.
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId} FOR UPDATE`;
     const actor = await tx.user.findFirst({ where: { id: actorId, companyId }, include: includeUser });
-    if (!actor || !can(grantSet(effectiveAccess(stored(actor)).grants), "users", "manage")) {
+    if (!actor || !actor.active || !can(grantSet(effectiveAccess(stored(actor)).grants), "users", "manage")) {
       throw new AuthHttpError(403, "Administrator permission required.");
     }
     return stored(actor);
@@ -122,7 +123,7 @@ export class PrismaAuthRepository implements AuthRepository, UserRepository {
     change: { userId?: string; userGrants?: readonly Grant[]; roleId?: string; roleGrants?: readonly Grant[] }
   ): Promise<void> {
     const users = (await tx.user.findMany({ where: { companyId }, include: includeUser })).map(stored);
-    const managers = users.filter((user) => {
+    const managers = users.filter((user) => user.active !== false).filter((user) => {
       let grants = effectiveAccess(user).grants;
       if (change.userId === user.id && change.userGrants) grants = [...change.userGrants];
       else if (change.roleId && user.customRole?.id === change.roleId && change.roleGrants) grants = [...change.roleGrants];
@@ -270,6 +271,48 @@ export class PrismaAuthRepository implements AuthRepository, UserRepository {
         entityType: "role", entityId: roleId, label: `Rolle „${current.name}“`,
         before: { name: current.name, beschreibung: current.description, rechte: grantList(current.grants) }, after: null
       });
+    });
+  }
+
+  async setActive(actorId: string, companyId: string, userId: string, active: boolean): Promise<PublicUser> {
+    return this.prisma.$transaction(async (tx) => {
+      const actor = await this.lockAdmin(tx, actorId, companyId);
+      const targetRow = await tx.user.findFirst({ where: { id: userId, companyId }, include: includeUser });
+      if (!targetRow) throw new AuthHttpError(404, "User not found.");
+      if (targetRow.id === actor.id && !active) throw new AuthHttpError(409, "Du kannst dein eigenes Konto nicht deaktivieren.");
+      if (targetRow.active === active) return publicUser(stored(targetRow));
+      if (!active) {
+        // Wie beim Herabstufen: Es muss jemand übrig bleiben, der Nutzer & Rollen verwalten kann.
+        await this.assertManagerRemains(tx, companyId, { userId: targetRow.id, userGrants: [] });
+      }
+      const updated = stored(await tx.user.update({ where: { id: targetRow.id }, data: { active }, include: includeUser }));
+      await this.audit(tx, companyId, actor, {
+        entityType: "user", entityId: targetRow.id, label: `Nutzer ${targetRow.email}`,
+        before: { status: targetRow.active ? "aktiv" : "deaktiviert" }, after: { status: active ? "aktiv" : "deaktiviert" },
+        summary: `Nutzer ${targetRow.email} ${active ? "wieder aktiviert" : "deaktiviert"}.`
+      });
+      return publicUser(updated);
+    });
+  }
+
+  async startPreview(actorId: string, companyId: string, userId: string): Promise<{ user: PublicUser; ownedIds: string[] }> {
+    return this.prisma.$transaction(async (tx) => {
+      const actor = await this.lockAdmin(tx, actorId, companyId);
+      const target = await tx.user.findFirst({ where: { id: userId, companyId }, include: includeUser });
+      if (!target) throw new AuthHttpError(404, "User not found.");
+      await tx.auditLogEntry.create({
+        data: {
+          companyId, userId: actor.id, userEmail: actor.email, actorType: "user", actorLabel: actor.name ?? actor.email,
+          action: "view", entityType: "user", entityId: target.id,
+          summary: `„Ansicht als ${target.email}“ geöffnet (nur lesend).`,
+          changes: [], details: {}, occurredAt: new Date()
+        }
+      });
+      const owned = await tx.auditLogEntry.findMany({
+        where: { companyId, userId: target.id, action: "create", entityType: { in: ["component", "connection", "diagram", "catalog"] }, entityId: { not: null } },
+        select: { entityId: true }, distinct: ["entityId"]
+      });
+      return { user: publicUser(stored(target)), ownedIds: owned.map((row) => row.entityId!).filter(Boolean) };
     });
   }
 

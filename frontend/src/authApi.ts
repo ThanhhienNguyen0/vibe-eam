@@ -11,6 +11,29 @@ export interface AuthUser {
   systemRole: boolean;
   /** Effektive Rechte – die Oberfläche blendet danach aus, geprüft wird auf dem Server. */
   permissions: string[];
+  /** #155: Konto aktiv? (Fehlt bei älteren Servern → aktiv.) */
+  active?: boolean;
+}
+
+/* ── #155: „Ansicht als …“ – nur lesend ───────────────────────────────────── */
+
+let preview: { userId: string; ownedIds: string[] } | null = null;
+
+/** Startet oder beendet die Vorschau. Solange sie läuft, wird keine schreibende Anfrage gesendet. */
+export function setPreviewMode(next: { userId: string; ownedIds: string[] } | null): void {
+  preview = next;
+}
+
+export function previewMode(): { userId: string; ownedIds: string[] } | null {
+  return preview;
+}
+
+export const PREVIEW_READ_ONLY = "„Ansicht als …“ ist nur lesend – es wird nichts gespeichert.";
+
+/** Wirft, wenn in der Vorschau geschrieben werden soll (An-/Abmelden ausgenommen). */
+export function assertWritable(url: string, method = "GET"): void {
+  if (!preview || method.toUpperCase() === "GET" || /\/auth\/(logout|login)$/.test(url)) return;
+  throw new ApiError(403, PREVIEW_READ_ONLY, { code: "PREVIEW_READ_ONLY" });
 }
 
 interface AuthResult {
@@ -52,6 +75,7 @@ export function handleAuthStatus(status: number): void {
 }
 
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  assertWritable(url, init?.method);
   const response = await fetch(url, {
     ...init,
     credentials: "same-origin",
