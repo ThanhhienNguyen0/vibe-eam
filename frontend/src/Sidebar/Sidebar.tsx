@@ -41,6 +41,7 @@ import CreateElementDialog, { type CreateConfirmations } from "./CreateElementDi
 import { elementNameError, placeholderQuestion, placeholderWarning } from "./nameRules";
 import { useSecondConfirmation } from "./useSecondConfirmation";
 import { folderUndoEntry, modelUndo } from "../modelUndo";
+import { isOwnedByMe } from "../ownership";
 import { UNDO_SHORTCUT } from "../undoStack";
 import FolderTreeView, { DraggableTreeItem } from "./FolderTreeView";
 import { EMPTY_FOLDER_TREE, type FolderContent } from "./folderOps";
@@ -172,15 +173,25 @@ interface RowProps {
   renamePlaceholder?: (name: string) => string | null;
   onRenameSubmit?: (name: string, acknowledgePlaceholder?: boolean) => void;
   onRenameCancel?: () => void;
+  /** #152: feine Rechte an genau diesem Element (z. B. je Komponententyp). */
+  rights?: ItemRights;
+}
+
+interface ItemRights {
+  update: boolean;
+  delete: boolean;
 }
 
 function Row({
   structural,
   label, icon, color, active, onClick, onDoubleClick, onDelete, deleteTitle, onOpen, openTitle,
-  onContextMenu, draggable, onDragStart, dragHint, renaming, saved, renameWarning, renameError, renamePlaceholder, onRenameSubmit, onRenameCancel
+  onContextMenu, draggable, onDragStart, dragHint, renaming, saved, renameWarning, renameError, renamePlaceholder, onRenameSubmit, onRenameCancel,
+  rights
 }: RowProps) {
   const { canWrite, canManageMetamodel } = useAccess();
-  const canEdit = structural ? canManageMetamodel : canWrite;
+  const fallback = structural ? canManageMetamodel : canWrite;
+  const canUpdate = rights?.update ?? fallback;
+  const canDelete = rights?.delete ?? fallback;
   const rowRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (saved) rowRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -195,7 +206,7 @@ function Row({
       className={`sb-row${active ? " sb-active" : ""}${draggable ? " sb-row--draggable" : ""}${saved ? " sb-row--saved" : ""}`}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
-      onContextMenu={canEdit ? onContextMenu : undefined}
+      onContextMenu={canUpdate || canDelete ? onContextMenu : undefined}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && onClick()}
@@ -216,7 +227,7 @@ function Row({
           <ExternalLink size={12} />
         </button>
       )}
-      {canEdit && onDelete && (
+      {canDelete && onDelete && (
         <button
           className="sb-delete-btn"
           title={deleteTitle ?? "Löschen"}
@@ -290,7 +301,22 @@ function EmptyHint({ text, actionLabel, onAction }: { text: string; actionLabel?
 }
 
 export default function Sidebar({ onSelect, selection, sidebarState, onStateChange, onOpenDiagram, activeDiagramId, onOpenCatalog, activeCatalogId, defaultOpen = false }: Props) {
-  const { canWrite, canManageMetamodel } = useAccess();
+  const access = useAccess();
+  /** #152: Rechte an einem Element des Baums – Komponenten und Verbindungen je Typ. */
+  const itemRights = (kind: ItemKind, id: string): ItemRights => {
+    // Löschen: „Löschen“ – oder „Eigene löschen“ für Elemente, die die Person selbst angelegt hat.
+    const mine = isOwnedByMe(id, sidebarState.ownedIds);
+    if (kind === "component") {
+      const typeId = sidebarState.components.find((item) => item.id === id)?.componentTypeId;
+      return { update: access.can("component", "update", typeId), delete: access.canRemove("component", typeId, mine) };
+    }
+    if (kind === "connection") {
+      const typeId = sidebarState.connections.find((item) => item.id === id)?.connectionTypeId;
+      return { update: access.can("connection", "update", typeId), delete: access.canRemove("connection", typeId, mine) };
+    }
+    if (kind === "diagram" || kind === "catalog") return { update: access.can(kind, "update"), delete: access.canRemove(kind, undefined, mine) };
+    return { update: access.can(kind, "update"), delete: access.can(kind, "delete") };
+  };
   const { componentTypes, connectionTypes, connectionRules, viewpoints, components, connections, diagrams, catalogs } = sidebarState;
   const confirm = useConfirm();
 
@@ -486,7 +512,8 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
     const allowedTypeIds = new Set(connectionRules
       .filter((rule) => rule.allowed && rule.sourceComponentTypeId === source.componentTypeId && rule.targetComponentTypeId === target.componentTypeId)
       .map((rule) => rule.connectionTypeId));
-    return connectionTypes.filter((type) => allowedTypeIds.has(type.id));
+    // #152: nur Verbindungstypen, die die Rolle anlegen darf.
+    return connectionTypes.filter((type) => allowedTypeIds.has(type.id) && access.can("connection", "create", type.id));
   }
 
   function updateConnectionDraft(patch: Partial<ConnectionDraft>) {
@@ -627,7 +654,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
   /* ── Eigene Ordner (Komponenten, Diagramme, Kataloge) ─────────────────── */
   const folderTree = sidebarState.folderTree ?? EMPTY_FOLDER_TREE;
   async function changeFolders(next: FolderContent, label: string): Promise<boolean> {
-    if (!canWrite) return false;
+    if (!access.can("folder", "update")) return false;
     const before = folderTree;
     try {
       const result = await runOptimisticMutation(
@@ -815,7 +842,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<LayoutDashboard size={14} />}
         open={isOpen("componentTypes")}
         onToggle={() => toggle("componentTypes")}
-        onAdd={canManageMetamodel ? addComponentType : undefined}
+        onAdd={access.can("componentType", "create") ? addComponentType : undefined}
         addTitle="Neuer Komponenten-Typ"
         active={isActive({ kind: "componentTypes" })}
         count={componentTypes.length}
@@ -838,6 +865,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               structural
               onDelete={() => deleteComponentType(ct.id)}
               onContextMenu={(e) => openContextMenu(e, "componentType", ct.id, ct.name)}
+              rights={itemRights("componentType", ct.id)}
               draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData(COMPONENT_TYPE_DRAG_MIME, ct.id);
@@ -885,7 +913,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
           });
         })()}
         {componentTypes.length === 0 && (
-          <EmptyHint text="Noch keine Typen definiert." actionLabel="Typ anlegen" onAction={canManageMetamodel ? addComponentType : undefined} />
+          <EmptyHint text="Noch keine Typen definiert." actionLabel="Typ anlegen" onAction={access.can("componentType", "create") ? addComponentType : undefined} />
         )}
         {componentTypes.length > 0 && visibleComponentTypes.length === 0 && (
           <EmptyHint text="Keine Treffer." />
@@ -897,7 +925,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<GitBranch size={14} />}
         open={isOpen("connectionTypes")}
         onToggle={() => toggle("connectionTypes")}
-        onAdd={canManageMetamodel ? addConnectionType : undefined}
+        onAdd={access.can("connectionType", "create") ? addConnectionType : undefined}
         addTitle="Neuer Verbindungs-Typ"
         active={isActive({ kind: "connectionTypes" })}
         count={connectionTypes.length}
@@ -919,6 +947,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               structural
               onDelete={() => deleteConnectionType(ct.id)}
               onContextMenu={(e) => openContextMenu(e, "connectionType", ct.id, ct.name)}
+              rights={itemRights("connectionType", ct.id)}
               renaming={isRenaming("connectionType", ct.id)}
               saved={isSaved("connectionType", ct.id)}
               renameWarning={(name) => duplicateHint(findDuplicatesByName(connectionTypes, name, ct.id))}
@@ -961,7 +990,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
           });
         })()}
         {connectionTypes.length === 0 && (
-          <EmptyHint text="Noch keine Typen definiert." actionLabel="Typ anlegen" onAction={canManageMetamodel ? addConnectionType : undefined} />
+          <EmptyHint text="Noch keine Typen definiert." actionLabel="Typ anlegen" onAction={access.can("connectionType", "create") ? addConnectionType : undefined} />
         )}
         {connectionTypes.length > 0 && visibleConnectionTypes.length === 0 && (
           <EmptyHint text="Keine Treffer." />
@@ -974,7 +1003,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<GitBranch size={14} />}
         open={isOpen("connectionRules")}
         onToggle={() => toggle("connectionRules")}
-        onAdd={canManageMetamodel ? addConnectionRule : undefined}
+        onAdd={access.can("connectionRule", "create") ? addConnectionRule : undefined}
         addTitle={componentTypes.length < 2 || connectionTypes.length === 0 ? "Benotigt Component Types und Connection Types" : "Neue Connection Rule"}
         active={isActive({ kind: "connectionRules" })}
         count={connectionRules.length}
@@ -994,6 +1023,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               structural
               onDelete={() => deleteConnectionRule(rule.id)}
               onContextMenu={(e) => openContextMenu(e, "connectionRule", rule.id, label)}
+              rights={itemRights("connectionRule", rule.id)}
               renaming={isRenaming("connectionRule", rule.id)}
               saved={isSaved("connectionRule", rule.id)}
               onRenameSubmit={(name) => renameItem("connectionRule", rule.id, name)}
@@ -1002,7 +1032,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
           );
         })}
         {connectionRules.length === 0 && (
-          <EmptyHint text="Noch keine Connection Rules definiert." actionLabel="Rule anlegen" onAction={canManageMetamodel ? addConnectionRule : undefined} />
+          <EmptyHint text="Noch keine Connection Rules definiert." actionLabel="Rule anlegen" onAction={access.can("connectionRule", "create") ? addConnectionRule : undefined} />
         )}
         {connectionRules.length > 0 && visibleConnectionRules.length === 0 && <EmptyHint text="Keine Treffer." />}
       </Folder>
@@ -1012,7 +1042,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<Eye size={14} />}
         open={isOpen("viewpoints")}
         onToggle={() => toggle("viewpoints")}
-        onAdd={canManageMetamodel ? addViewpoint : undefined}
+        onAdd={access.can("viewpoint", "create") ? addViewpoint : undefined}
         addTitle="Neuer Viewpoint"
         active={isActive({ kind: "viewpoints" })}
         count={viewpoints.length}
@@ -1027,6 +1057,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             structural
             onDelete={() => deleteViewpoint(vp.id)}
             onContextMenu={(e) => openContextMenu(e, "viewpoint", vp.id, vp.name)}
+            rights={itemRights("viewpoint", vp.id)}
             renaming={isRenaming("viewpoint", vp.id)}
             saved={isSaved("viewpoint", vp.id)}
             onRenameSubmit={(name) => renameItem("viewpoint", vp.id, name)}
@@ -1034,7 +1065,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
           />
         ))}
         {viewpoints.length === 0 && (
-          <EmptyHint text="Noch keine Viewpoints definiert." actionLabel="Viewpoint anlegen" onAction={canManageMetamodel ? addViewpoint : undefined} />
+          <EmptyHint text="Noch keine Viewpoints definiert." actionLabel="Viewpoint anlegen" onAction={access.can("viewpoint", "create") ? addViewpoint : undefined} />
         )}
         {viewpoints.length > 0 && visibleViewpoints.length === 0 && <EmptyHint text="Keine Treffer." />}
       </Folder>
@@ -1049,7 +1080,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<Server size={14} />}
         open={isOpen("components")}
         onToggle={() => toggle("components")}
-        onAdd={canWrite ? addComponent : undefined}
+        onAdd={access.can("component", "create") ? addComponent : undefined}
         addTitle={componentTypes.length === 0 ? "Zuerst einen Komponenten-Typ anlegen" : "Neue Komponente"}
         active={isActive({ kind: "components" })}
         count={components.length}
@@ -1073,6 +1104,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               onDelete={() => deleteComponent(comp.id)}
               deleteTitle="Aus Repository löschen"
               onContextMenu={(e) => openContextMenu(e, "component", comp.id, comp.name)}
+              rights={itemRights("component", comp.id)}
               draggable
               onDragStart={(e) => {
                 e.dataTransfer.setData(COMPONENT_DRAG_MIME, comp.id);
@@ -1147,7 +1179,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                     return comp ? renderComponentRow(comp) : null;
                   }}
                   renderUnplaced={(ids) => groupedRows(visibleComponents.filter((c) => ids.includes(c.id)))}
-                  canWrite={canWrite}
+                  canWrite={access.can("folder", "update")}
                   onChange={changeFolders}
                 />
               )}
@@ -1155,7 +1187,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                 <EmptyHint
                   text={componentTypes.length === 0 ? "Lege zuerst einen Komponenten-Typ an." : "Noch keine Komponenten."}
                   actionLabel={componentTypes.length === 0 ? undefined : "Komponente anlegen"}
-                  onAction={!canWrite || componentTypes.length === 0 ? undefined : addComponent}
+                  onAction={!access.can("component", "create") || componentTypes.length === 0 ? undefined : addComponent}
                 />
               )}
               {components.length > 0 && visibleComponents.length === 0 && <EmptyHint text="Keine Treffer." />}
@@ -1169,7 +1201,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<GitBranch size={14} />}
         open={isOpen("connections")}
         onToggle={() => toggle("connections")}
-        onAdd={canWrite ? addConnection : undefined}
+        onAdd={access.can("connection", "create") ? addConnection : undefined}
         addTitle={connectionComponents.length < 2 || connectionTypes.length === 0 ? "Benötigt 2 sichtbare Komponenten und einen Verbindungs-Typ" : "Neue Verbindung"}
         active={isActive({ kind: "connections" })}
         count={connections.length}
@@ -1187,6 +1219,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               onDelete={() => deleteConnection(conn.id)}
               deleteTitle="Aus Repository löschen"
               onContextMenu={(e) => openContextMenu(e, "connection", conn.id, label)}
+              rights={itemRights("connection", conn.id)}
               renaming={isRenaming("connection", conn.id)}
               saved={isSaved("connection", conn.id)}
               onRenameSubmit={(name) => renameItem("connection", conn.id, name)}
@@ -1205,7 +1238,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<LayoutDashboard size={14} />}
         open={isOpen("diagrams")}
         onToggle={() => toggle("diagrams")}
-        onAdd={canWrite ? addDiagram : undefined}
+        onAdd={access.can("diagram", "create") ? addDiagram : undefined}
         addTitle="Neues Diagramm"
         active={isActive({ kind: "diagrams" })}
         count={diagrams.length}
@@ -1222,6 +1255,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             onOpen={() => onOpenDiagram(d.id)}
             openTitle="Diagramm öffnen (oder Doppelklick)"
             onContextMenu={(e) => openContextMenu(e, "diagram", d.id, d.name)}
+            rights={itemRights("diagram", d.id)}
             renaming={isRenaming("diagram", d.id)}
             saved={isSaved("diagram", d.id)}
             renameError={elementNameError}
@@ -1242,13 +1276,13 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                 return d ? renderDiagramRow(d) : null;
               }}
               renderUnplaced={(ids) => visibleDiagrams.filter((d) => ids.includes(d.id)).map(renderDiagramRow)}
-              canWrite={canWrite}
+              canWrite={access.can("folder", "update")}
               onChange={changeFolders}
             />
           );
         })()}
         {diagrams.length === 0 && (
-          <EmptyHint text="Noch keine Diagramme." actionLabel="Diagramm anlegen" onAction={canWrite ? addDiagram : undefined} />
+          <EmptyHint text="Noch keine Diagramme." actionLabel="Diagramm anlegen" onAction={access.can("diagram", "create") ? addDiagram : undefined} />
         )}
         {diagrams.length > 0 && visibleDiagrams.length === 0 && <EmptyHint text="Keine Treffer." />}
       </Folder>
@@ -1258,7 +1292,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         icon={<Table2 size={14} />}
         open={isOpen("catalogs")}
         onToggle={() => toggle("catalogs")}
-        onAdd={canWrite ? addCatalog : undefined}
+        onAdd={access.can("catalog", "create") ? addCatalog : undefined}
         addTitle="Neuer Katalog"
         active={isActive({ kind: "catalogs" })}
         count={catalogs.length}
@@ -1275,6 +1309,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             onOpen={() => onOpenCatalog?.(c.id)}
             openTitle="Katalog öffnen (oder Doppelklick)"
             onContextMenu={(e) => openContextMenu(e, "catalog", c.id, c.name)}
+            rights={itemRights("catalog", c.id)}
             renaming={isRenaming("catalog", c.id)}
             saved={isSaved("catalog", c.id)}
             onRenameSubmit={(name) => renameItem("catalog", c.id, name)}
@@ -1293,13 +1328,13 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                 return c ? renderCatalogRow(c) : null;
               }}
               renderUnplaced={(ids) => visibleCatalogs.filter((c) => ids.includes(c.id)).map(renderCatalogRow)}
-              canWrite={canWrite}
+              canWrite={access.can("folder", "update")}
               onChange={changeFolders}
             />
           );
         })()}
         {catalogs.length === 0 && (
-          <EmptyHint text="Noch keine Kataloge." actionLabel="Katalog anlegen" onAction={canWrite ? addCatalog : undefined} />
+          <EmptyHint text="Noch keine Kataloge." actionLabel="Katalog anlegen" onAction={access.can("catalog", "create") ? addCatalog : undefined} />
         )}
         {catalogs.length > 0 && visibleCatalogs.length === 0 && <EmptyHint text="Keine Treffer." />}
       </Folder>
@@ -1408,16 +1443,22 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
               <ExternalLink size={14} /> Öffnen
             </button>
           )}
-          <button
-            className="diagram-context-item"
-            onClick={() => { setRenaming({ kind: contextMenu.kind, id: contextMenu.id }); setContextMenu(null); }}
-          >
-            <Pencil size={14} /> Umbenennen
-          </button>
-          <div className="diagram-context-separator" />
-          <button className="diagram-context-item danger" onClick={() => contextDelete(contextMenu)}>
-            <Trash2 size={14} /> {contextMenu.kind === "component" || contextMenu.kind === "connection" ? "Aus Repository löschen" : "Löschen"}
-          </button>
+          {itemRights(contextMenu.kind, contextMenu.id).update && (
+            <button
+              className="diagram-context-item"
+              onClick={() => { setRenaming({ kind: contextMenu.kind, id: contextMenu.id }); setContextMenu(null); }}
+            >
+              <Pencil size={14} /> Umbenennen
+            </button>
+          )}
+          {itemRights(contextMenu.kind, contextMenu.id).delete && (
+            <>
+              <div className="diagram-context-separator" />
+              <button className="diagram-context-item danger" onClick={() => contextDelete(contextMenu)}>
+                <Trash2 size={14} /> {contextMenu.kind === "component" || contextMenu.kind === "connection" ? "Aus Repository löschen" : "Löschen"}
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1425,7 +1466,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         <CreateElementDialog
           title="Neue Komponente anlegen"
           placeholder="z. B. CRM-System"
-          types={componentTypes}
+          types={componentTypes.filter((type) => access.can("component", "create", type.id))}
           duplicateWarning={(name, componentTypeId) => duplicateHint(findDuplicateComponents(components, { name, componentTypeId }))}
           onSubmit={createComponent}
           onCancel={() => setCreating(null)}

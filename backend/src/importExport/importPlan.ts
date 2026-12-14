@@ -51,7 +51,15 @@ export interface ImportPlan {
 
 export interface PlanOptions {
   newId?: () => string;
+  /**
+   * #152: Warum die importierende Person diese Änderung nicht darf (oder null, wenn sie darf).
+   * Solche Zeilen erscheinen in der Vorschau als Fehler und werden nicht übernommen.
+   */
+  denied?: Denied;
 }
+
+export type Denied = (resource: "component" | "connection", action: "create" | "update", typeId: string) => string | null;
+const allowAll: Denied = () => null;
 
 const MAX_NAME_LENGTH = 200;
 const MAX_EXTERNAL_ID_LENGTH = 200;
@@ -133,7 +141,7 @@ interface ElementPhase {
   fileWarnings: string[];
 }
 
-function planElements(state: SidebarState, table: Table, newId: () => string): ElementPhase {
+function planElements(state: SidebarState, table: Table, newId: () => string, denied: Denied = allowAll): ElementPhase {
   const result: ElementPhase = { rows: [], components: state.components.map((item) => ({ ...item })), fileErrors: [], fileWarnings: [] };
   const columns = mapColumns(table[0] ?? [], ELEMENT_ALIASES);
   result.fileErrors.push(...columns.errors.map((message) => `Blatt „Elemente“: ${message}`));
@@ -241,6 +249,11 @@ function planElements(state: SidebarState, table: Table, newId: () => string): E
     }
 
     if (!existing) {
+      const reason = denied("component", "create", type.id);
+      if (reason) {
+        result.rows.push({ sheet: "elements", row: excelRow, status: "error", label, changes: [], errors: [reason], warnings });
+        continue;
+      }
       const component: ComponentInstance = {
         id: newId(),
         name,
@@ -284,6 +297,14 @@ function planElements(state: SidebarState, table: Table, newId: () => string): E
       if (value === "") delete next.properties[key];
       else next.properties[key] = value;
     }
+    // #152: Ändern braucht Bearbeiten-Recht am bisherigen Typ (und beim Typwechsel auch am neuen).
+    const reason = changes.length > 0
+      ? denied("component", "update", existing.componentTypeId) ?? (type.id !== existing.componentTypeId ? denied("component", "update", type.id) : null)
+      : null;
+    if (reason) {
+      result.rows.push({ sheet: "elements", row: excelRow, status: "error", id: existing.id, label, changes: [], errors: [reason], warnings });
+      continue;
+    }
     if (changes.length > 0) working.set(existing.id, next);
     result.rows.push({
       sheet: "elements", row: excelRow, status: changes.length > 0 ? "changed" : "unchanged",
@@ -306,7 +327,8 @@ function planRelations(
   state: SidebarState,
   components: ComponentInstance[],
   table: Table,
-  newId: () => string
+  newId: () => string,
+  denied: Denied = allowAll
 ): RelationPhase {
   const result: RelationPhase = { rows: [], connections: state.connections.map((item) => ({ ...item })), fileErrors: [], fileWarnings: [] };
   const columns = mapColumns(table[0] ?? [], RELATION_ALIASES);
@@ -434,6 +456,18 @@ function planRelations(
       errors.push(...validation.errors.map((item) => item.message));
       warnings.push(...validation.warnings.map((item) => item.message));
 
+      // #152: neue Verbindung braucht Anlegen-, eine geänderte Bearbeiten-Recht am Verbindungstyp.
+      if (errors.length === 0) {
+        const differs = !!existing && (existing.connectionTypeId !== candidate.connectionTypeId || existing.sourceComponentId !== candidate.sourceComponentId
+          || existing.targetComponentId !== candidate.targetComponentId || existing.name !== candidate.name
+          || existing.description !== candidate.description || (existing.externalId ?? "") !== (candidate.externalId ?? ""));
+        const reason = !existing
+          ? denied("connection", "create", candidate.connectionTypeId)
+          : !differs ? null
+            : denied("connection", "update", existing.connectionTypeId)
+              ?? (existing.connectionTypeId !== candidate.connectionTypeId ? denied("connection", "update", candidate.connectionTypeId) : null);
+        if (reason) errors.push(reason);
+      }
       if (errors.length === 0) {
         if (!existing) {
           triples.set(tripleKey(candidate), candidate.id);
@@ -482,14 +516,14 @@ export function planImport(state: SidebarState, file: ParsedImportFile, options:
   let connections = state.connections;
 
   if (file.elements) {
-    const phase = planElements(state, file.elements, newId);
+    const phase = planElements(state, file.elements, newId, options.denied);
     rows.push(...phase.rows);
     fileErrors.push(...phase.fileErrors);
     fileWarnings.push(...phase.fileWarnings);
     if (phase.fileErrors.length === 0) components = phase.components;
   }
   if (file.relations) {
-    const phase = planRelations(state, components, file.relations, newId);
+    const phase = planRelations(state, components, file.relations, newId, options.denied);
     rows.push(...phase.rows);
     fileErrors.push(...phase.fileErrors);
     fileWarnings.push(...phase.fileWarnings);

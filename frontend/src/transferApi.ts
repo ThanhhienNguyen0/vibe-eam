@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, CSRF_HEADERS, handleAuthStatus } from "./authApi";
+import { ApiError, apiRequest, assertWritable, CSRF_HEADERS, handleAuthStatus } from "./authApi";
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "/api/sidebar";
 
@@ -113,6 +113,7 @@ async function download(url: string, fallbackName: string): Promise<void> {
 
 async function upload(path: string, file: File): Promise<ImportPreview> {
   const separator = path.includes("?") ? "&" : "?";
+  assertWritable(`${BASE}${path}`, "POST");
   const response = await fetch(`${BASE}${path}${separator}fileName=${encodeURIComponent(file.name)}`, {
     method: "POST",
     credentials: "same-origin",

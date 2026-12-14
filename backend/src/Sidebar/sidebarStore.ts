@@ -1495,6 +1495,20 @@ export async function updateDiagram(id: string, patch: Partial<Diagram>, expecte
   return databaseSidebarRepository().updateDiagram(requireCompanyId(), value, expectedVersion, authenticatedAuditActor());
 }
 
+/** #152: Hat die angemeldete Person das Element angelegt? */
+export async function wasCreatedByCurrentUser(entityType: "component" | "connection" | "diagram" | "catalog", entityId: string): Promise<boolean> {
+  const principal = currentPrincipal();
+  if (!principal) return false;
+  return databaseSidebarRepository().wasCreatedBy(requireCompanyId(), principal.userId, entityType, entityId);
+}
+
+/** #152: IDs der Elemente, die die angemeldete Person angelegt hat (für „Eigene löschen“ in der Oberfläche). */
+export async function createdByCurrentUser(): Promise<string[]> {
+  const principal = currentPrincipal();
+  if (!principal) return [];
+  return databaseSidebarRepository().createdIdsBy(requireCompanyId(), principal.userId);
+}
+
 export async function readFolderTree(): Promise<FolderTree> {
   return databaseSidebarRepository().readFolderTree(requireCompanyId());
 }

@@ -11,7 +11,7 @@ import { createAuthRouter } from "./auth/authRoutes.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { AuthService, AuthHttpError, requireJwtSecret } from "./auth/authService.js";
 import { apiSecurity } from "./auth/routePolicies.js";
-import { createUserRouter } from "./auth/userRoutes.js";
+import { createRoleRouter, createUserRouter } from "./auth/userRoutes.js";
 import { PrismaAuthRepository } from "./auth/prismaAuthRepository.js";
 import type { AuthRepository, UserRepository } from "./auth/authTypes.js";
 import { requireDatabaseConfiguration } from "./persistence/databaseSidebarRepository.js";
@@ -95,6 +95,7 @@ export function createApp(options: AppOptions): express.Express {
   }));
   app.use("/api/auth", createAuthRouter(authService));
   app.use("/api/users", createUserRouter(options.userRepository ?? databaseRepository!));
+  app.use("/api/roles", createRoleRouter(options.userRepository ?? databaseRepository!));
   app.use("/api/sidebar", transferRouter);
   app.use("/api/sidebar", modelTransferRouter);
   app.use("/api/sidebar", sidebarRouter);

@@ -210,3 +210,50 @@ describe("export and re-import", () => {
     expect(result.summary.elements).toEqual({ new: 0, changed: 1, unchanged: 2, error: 0 });
   });
 });
+
+describe("#152 import respects the importing person's rights", () => {
+  // Darf nur Data Objects anlegen und bearbeiten sowie „uses“-Verbindungen anlegen.
+  const allowed = new Set(["component:create:ct-data", "component:update:ct-data", "connection:create:conn-uses"]);
+  const denied = (resource: "component" | "connection", action: "create" | "update", typeId: string) =>
+    allowed.has(`${resource}:${action}:${typeId}`) ? null : `Keine Berechtigung: ${resource} ${action} ${typeId}`;
+  const planWith = (file: ParsedImportFile) => planImport(sampleState(), file, { newId: sequentialIds(), denied });
+
+  it("marks new and changed rows of other types as errors and keeps them out of the result", () => {
+    const result = planWith({ elements: [
+      ELEMENT_HEADER,
+      ["", "", "Application", "Neue App", "", "", "", ""],
+      ["", "", "Data Object", "Neue Tabelle", "", "", "", ""],
+      ["app-1", "", "", "ERP neu", "Core ERP", "IT", "", ""],
+      ["data-1", "", "", "Invoice neu", "", "", "", "internal"]
+    ] });
+    expect(row(result, "elements", 2)).toMatchObject({ status: "error", errors: ["Keine Berechtigung: component create ct-app"] });
+    expect(row(result, "elements", 3).status).toBe("new");
+    expect(row(result, "elements", 4)).toMatchObject({ status: "error", errors: ["Keine Berechtigung: component update ct-app"] });
+    expect(row(result, "elements", 5).status).toBe("changed");
+    expect(result.nextState.components.some((item) => item.name === "Neue App")).toBe(false);
+    expect(result.nextState.components.find((item) => item.id === "app-1")?.name).toBe("ERP");
+    expect(result.nextState.components.find((item) => item.id === "data-1")?.name).toBe("Invoice neu");
+    expect(countErrors(result)).toBe(2);
+  });
+
+  it("does not flag unchanged rows, even without the right to edit them", () => {
+    const result = planWith({ elements: [ELEMENT_HEADER, ["app-1", "CMDB-1", "Application", "ERP", "Core ERP", "IT", "", ""]] });
+    expect(row(result, "elements", 2).status).toBe("unchanged");
+    expect(countErrors(result)).toBe(0);
+  });
+
+  it("applies the same rules to relations: create only granted types, edit only with the edit right", () => {
+    const result = planWith({ relations: [
+      RELATION_HEADER,
+      ["", "", "uses", "app-2", "data-1", "", ""],
+      ["", "", "depends_on", "app-1", "app-2", "", ""],
+      ["c-1", "", "uses", "app-1", "data-1", "Umbenannt", ""]
+    ] });
+    expect(row(result, "relations", 2).status).toBe("new");
+    expect(row(result, "relations", 3)).toMatchObject({ status: "error", errors: ["Keine Berechtigung: connection create conn-depends"] });
+    expect(row(result, "relations", 4)).toMatchObject({ status: "error", errors: ["Keine Berechtigung: connection update conn-uses"] });
+    // Unveränderte Zeile ohne Bearbeiten-Recht: kein Fehler.
+    const unchanged = planWith({ relations: [RELATION_HEADER, ["c-1", "REL-1", "uses", "app-1", "data-1", "", ""]] });
+    expect(row(unchanged, "relations", 2).status).toBe("unchanged");
+  });
+});

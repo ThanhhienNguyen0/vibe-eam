@@ -56,7 +56,9 @@ function DiagramList({ names }: { names: string[] }) {
 
 /** Table view of one saved catalog: its types, property columns and standard columns. */
 export default function CatalogView({ catalog, sidebarState, onStateChange, selection, onSelect, onClose }: Props) {
-  const { canWrite } = useAccess();
+  const { can } = useAccess();
+  // #152: Import braucht das eigene Import-Recht (nicht jedes Schreibrecht).
+  const canWrite = can("import", "run");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>({ key: "name", direction: "asc" });
   const [busy, setBusy] = useState(false);

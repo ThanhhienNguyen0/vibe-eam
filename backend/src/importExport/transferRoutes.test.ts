@@ -40,7 +40,7 @@ const bearer = (role: string) => `Bearer ${token(role)}`;
 function application() {
   const users = ROLES.map((role): StoredUser => ({ id: role, role, companyId: "company-a", companyName: "Test", email: `${role}@example.invalid`, name: null, passwordHash: "unused" }));
   const repository: AuthRepository = { createCompanyUser: vi.fn(), findUserByEmail: vi.fn(), findUserById: async (id) => users.find((user) => user.id === id) ?? null };
-  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn() };
+  const administration: UserRepository = { listCompanyUsers: vi.fn(async () => []), createLocalUser: vi.fn(), changeRole: vi.fn(), listRoles: vi.fn(async () => []), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(), setActive: vi.fn(), startPreview: vi.fn() };
   return createApp({ jwtSecret: secret, authRepository: repository, userRepository: administration });
 }
 

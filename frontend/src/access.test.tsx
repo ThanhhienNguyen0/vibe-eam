@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { AccessContext, ROLES, type Role } from "./access";
+import { AccessContext, ROLES, canOpenArea, systemAccess, type Role } from "./access";
 import { HomeView } from "./App";
 import Sidebar from "./Sidebar/Sidebar";
 import SidebarPanels from "./Sidebar/SidebarPanels";
@@ -20,25 +20,27 @@ afterEach(() => vi.unstubAllGlobals());
 describe("role-aware rendering", () => {
   it.each([...ROLES, null])("renders usable controls for %s only", (role: Role | null) => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {}); // React SSR useLayoutEffect notice in existing tree.
-    const html = renderToStaticMarkup(<AccessContext.Provider value={role}>
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess(role)}>
       <Sidebar selection={null} onSelect={noop} sidebarState={state} onStateChange={noop} onOpenDiagram={noop} activeDiagramId={null} defaultOpen />
       <HomeView sidebarState={state} onOpenDiagram={noop} onCreateDiagram={noop} canWrite={role === "Admin" || role === "Architect"} />
       <UserManagement onRoleChanged={noop} />
     </AccessContext.Provider>);
     spy.mockRestore();
     expect(html.includes("Nutzerverwaltung")).toBe(role === "Admin");
-    expect(html.includes("Neues Diagramm")).toBe(role === "Admin" || role === "Architect");
+    // #152: Der Modellierer legt Diagramme an, löscht aber nichts.
+    expect(html.includes("Neues Diagramm")).toBe(role === "Admin" || role === "Architect" || role === "Modeler");
     expect(/title="(Aus Repository )?[Ll]öschen"/.test(html)).toBe(role === "Admin" || role === "Architect");
     expect(html.includes('title="Neuer Komponenten-Typ"')).toBe(role === "Admin");
     if (role === "Admin") {
-      expect(html).toContain("Nur Admins können Nutzer anlegen und Rollen");
-      expect(html).toContain("Viewer (nur lesen)");
+      expect(html).toContain("eigene Rollen mit genau den Rechten");
+      expect(html).toContain("Modellierer");
       expect(html).toContain("keine Daten verändern");
+      expect(html).toContain("Neue Rolle");
     }
   });
 
   it.each(ROLES)("shows instance editing and metamodel editing according to %s", (role) => {
-    const render = (kind: "component" | "componentType", id: string) => renderToStaticMarkup(<AccessContext.Provider value={role}>
+    const render = (kind: "component" | "componentType", id: string) => renderToStaticMarkup(<AccessContext.Provider value={systemAccess(role)}>
       <SidebarPanels selection={{ kind, id }} sidebarState={state} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
     expect(render("component", "component").includes("Speichern")).toBe(role !== "Viewer");
@@ -47,7 +49,7 @@ describe("role-aware rendering", () => {
   });
 
   it("renders viewer component details as a semantic read-only view", () => {
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Viewer">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Viewer")}>
       <SidebarPanels selection={{ kind: "component", id: "component" }} sidebarState={state} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
 
@@ -80,7 +82,7 @@ describe("role-aware rendering", () => {
       connections: [{ id: "connection", name: "", connectionTypeId: "uses", sourceComponentId: "component", targetComponentId: "component", description: "", properties: { protocol: "HTTPS" } }],
       diagrams: [{ id: "diagram", name: "Overview", description: "", componentIds: ["component"], connectionIds: [], positions: {}, viewpointId: "vp" }]
     };
-    const html = renderToStaticMarkup(<AccessContext.Provider value="Viewer">
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Viewer")}>
       <SidebarPanels selection={{ kind, id }} sidebarState={richState} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
     </AccessContext.Provider>);
 
@@ -114,13 +116,68 @@ describe("role-aware rendering", () => {
 
 describe("#115 main areas per role", () => {
   it("opens areas only with the matching right", async () => {
-    const { canOpenArea } = await import("./access");
-    expect(canOpenArea("Viewer", "catalogs")).toBe(true);
-    expect(canOpenArea("Viewer", "users")).toBe(false);
-    expect(canOpenArea("Architect", "metamodel")).toBe(false);
-    expect(canOpenArea("Architect", "audit")).toBe(true);
-    expect(canOpenArea("Viewer", "audit")).toBe(false);
-    expect(canOpenArea("Admin", "users")).toBe(true);
+        expect(canOpenArea(systemAccess("Viewer"), "catalogs")).toBe(true);
+    expect(canOpenArea(systemAccess("Viewer"), "users")).toBe(false);
+    expect(canOpenArea(systemAccess("Architect"), "metamodel")).toBe(false);
+    expect(canOpenArea(systemAccess("Architect"), "audit")).toBe(true);
+    expect(canOpenArea(systemAccess("Viewer"), "audit")).toBe(false);
+    expect(canOpenArea(systemAccess("Admin"), "users")).toBe(true);
     expect(canOpenArea(null, "catalogs")).toBe(false);
+  });
+});
+
+describe("#152 custom roles in the interface", () => {
+  const custom = (permissions: string[]) => ({ role: "role-1", roleName: "Applikationsarchitekt", systemRole: false, permissions });
+  const twoTypes: SidebarState = {
+    ...state,
+    componentTypes: [...state.componentTypes, { id: "server", name: "Server", description: "", color: "#000", icon: "server", customPropertyKeys: [] }],
+    components: [...state.components, { id: "db", name: "Datenbankserver", componentTypeId: "server", description: "", properties: {} }]
+  };
+  const panel = (permissions: string[], id: string) => renderToStaticMarkup(<AccessContext.Provider value={custom(permissions)}>
+    <SidebarPanels selection={{ kind: "component", id }} sidebarState={twoTypes} onStateChange={noop} onSelect={noop} onOpenDiagram={noop} onOpenCatalog={noop} onClose={noop} />
+  </AccessContext.Provider>);
+
+  it("edits only components of the granted type and explains the rest", () => {
+    const grants = ["component:update:type"];
+    expect(panel(grants, "component")).toContain("Speichern");
+    const readOnly = panel(grants, "db");
+    expect(readOnly).not.toContain("Speichern");
+    expect(readOnly).toContain("Keine Berechtigung: Deine Rolle „Applikationsarchitekt“ darf Komponenten vom Typ „Server“ nicht bearbeiten.");
+  });
+
+  it("offers in the type selection only types the role may edit", () => {
+    const html = panel(["component:update:type"], "component");
+    expect(html).toContain(">Application</option>");
+    expect(html).not.toContain(">Server</option>");
+  });
+
+  it("shows add and delete actions in the tree only where the role has the right", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const html = renderToStaticMarkup(<AccessContext.Provider value={custom(["component:delete:server"])}>
+      <Sidebar selection={null} onSelect={noop} sidebarState={twoTypes} onStateChange={noop} onOpenDiagram={noop} activeDiagramId={null} defaultOpen />
+    </AccessContext.Provider>);
+    spy.mockRestore();
+    expect(html.includes('title="Neue Komponente"')).toBe(false);
+    expect(html.includes("Neues Diagramm")).toBe(false);
+    // Genau eine Löschen-Schaltfläche: die Server-Komponente.
+    expect(html.match(/title="Aus Repository löschen"/g)?.length).toBe(1);
+  });
+});
+
+describe("#152 „Eigene löschen“ in the tree", () => {
+  it("shows the Modellierer a delete button only for elements he created", () => {
+    const own: SidebarState = {
+      ...state,
+      components: [...state.components, { id: "mine", name: "Meine Anwendung", componentTypeId: "type", description: "", properties: {} }],
+      ownedIds: ["mine"]
+    };
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const html = renderToStaticMarkup(<AccessContext.Provider value={systemAccess("Modeler")}>
+      <Sidebar selection={null} onSelect={noop} sidebarState={own} onStateChange={noop} onOpenDiagram={noop} activeDiagramId={null} defaultOpen />
+    </AccessContext.Provider>);
+    spy.mockRestore();
+    expect(html.match(/title="Aus Repository löschen"/g)?.length).toBe(1);
+    const mineRow = html.slice(html.indexOf("Meine Anwendung") - 600, html.indexOf("Meine Anwendung") + 400);
+    expect(mineRow).toContain('title="Aus Repository löschen"');
   });
 });

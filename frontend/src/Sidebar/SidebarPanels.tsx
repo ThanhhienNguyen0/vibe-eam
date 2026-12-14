@@ -73,7 +73,7 @@ export default function SidebarPanels(props: Props) {
 }
 
 function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect, onOpenDiagram, onOpenCatalog, onClose, chooseConflictResolution }: Props) {
-  const { canWrite, canManageMetamodel } = useAccess();
+  const access = useAccess();
   if (!selection) return null;
 
   const { componentTypes, connectionTypes, connectionRules, viewpoints, components, connections, diagrams } = sidebarState;
@@ -104,7 +104,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
           key={catalog.id}
           catalog={catalog}
           sidebarState={sidebarState}
-          canWrite={canWrite}
+          canWrite={access.can("catalog", "update")}
           onSave={async (patch) => {
             const updated = await sidebarApi.updateCatalog(catalog.id, patch);
             onStateChange({ ...sidebarState, catalogs: sidebarState.catalogs.map((item) => (item.id === catalog.id ? updated : item)) });
@@ -118,12 +118,23 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
 
   const collections = { componentType: componentTypes, connectionType: connectionTypes, connectionRule: connectionRules, viewpoint: viewpoints, component: components, connection: connections, diagram: diagrams };
   if ("id" in selection) {
-    const structural = ["componentType", "connectionType", "connectionRule", "viewpoint"].includes(selection.kind);
-    if (!(structural ? canManageMetamodel : canWrite)) {
+    // #152: Bearbeiten nur mit dem Recht an genau diesem Element (Komponenten/Verbindungen je Typ).
+    const componentType = selection.kind === "component" ? componentTypes.find((type) => type.id === components.find((item) => item.id === selection.id)?.componentTypeId) : undefined;
+    const connectionType = selection.kind === "connection" ? connectionTypes.find((type) => type.id === connections.find((item) => item.id === selection.id)?.connectionTypeId) : undefined;
+    const editable = selection.kind === "component" ? access.can("component", "update", componentType?.id)
+      : selection.kind === "connection" ? access.can("connection", "update", connectionType?.id)
+      : access.can(selection.kind, "update");
+    if (!editable) {
+      // Wer anderswo schreiben darf, erfährt, warum es hier nicht geht.
+      const reason = access.canWrite || access.canManageMetamodel
+        ? access.why(selection.kind, "update", componentType?.name ?? connectionType?.name)
+        : null;
+      const notice = reason && <p className="sb-readonly-reason" role="note">{reason}</p>;
       if (selection.kind === "component") {
         const component = components.find((entry) => entry.id === selection.id);
         if (!component) return null;
         return <DetailWrapper title={component.name} onClose={onClose}>
+          {notice}
           <ComponentReadOnly
             comp={component}
             componentTypes={componentTypes}
@@ -139,6 +150,7 @@ function SidebarPanelsContent({ selection, sidebarState, onStateChange, onSelect
       const entity = collections[selection.kind].find((entry) => entry.id === selection.id);
       if (!entity) return null;
       return <DetailWrapper title={"name" in entity && entity.name ? entity.name : READ_ONLY_TITLES[selection.kind]} onClose={onClose}>
+        {notice}
         <ReadOnlyDetails selection={{ kind: selection.kind, id: selection.id }} sidebarState={sidebarState} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
       </DetailWrapper>;
     }
@@ -1317,7 +1329,9 @@ function ComponentEditor({
   onSave: (p: Partial<ComponentInstance>, acknowledgeDuplicate: boolean, acknowledgePlaceholder: boolean) => Promise<void>;
   onUseExisting: (existingId: string) => Promise<void>;
 }) {
-  const { canReadAudit } = useAccess();
+  const { canReadAudit, can } = useAccess();
+  /** #152: Typwechsel nur zu Typen, die die Rolle bearbeiten darf. */
+  const canChangeTo = (typeId: string) => can("component", "update", typeId);
   const [draft, setDraft] = useState(comp);
   const [saveError, setSaveError] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify(comp);
@@ -1389,7 +1403,7 @@ function ComponentEditor({
           aria-describedby={conflicts.length > 0 ? `type-conflicts-${comp.id}` : undefined}
           onChange={(e) => set("componentTypeId", e.target.value)}
         >
-          {componentTypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {componentTypes.filter((t) => t.id === comp.componentTypeId || canChangeTo(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       </label>
       {conflicts.length > 0 && (
@@ -1489,7 +1503,9 @@ function ConnectionEditor({
   onOpenDiagram: (id: string) => void;
   onSave: (p: Partial<ConnectionInstance>) => Promise<void>;
 }) {
-  const { canReadAudit } = useAccess();
+  const { canReadAudit, can } = useAccess();
+  /** #152: Typwechsel nur zu Typen, die die Rolle bearbeiten darf. */
+  const canChangeTo = (typeId: string) => can("connection", "update", typeId);
   const [draft, setDraft] = useState<ConnectionInstance>({ ...conn, properties: conn.properties ?? {} });
   const [saveError, setSaveError] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify({ ...conn, properties: conn.properties ?? {} });
@@ -1516,7 +1532,7 @@ function ConnectionEditor({
       <label>Name (optional)<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
       <label>Verbindungs-Typ
         <select value={draft.connectionTypeId} onChange={(e) => set("connectionTypeId", e.target.value)}>
-          {connectionTypes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {connectionTypes.filter((t) => t.id === conn.connectionTypeId || canChangeTo(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       </label>
       <label>Quelle

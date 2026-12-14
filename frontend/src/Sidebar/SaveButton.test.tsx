@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessContext } from "../access";
+import { AccessContext, systemAccess } from "../access";
 import { ApiError } from "../authApi";
 import { SAVED_FEEDBACK_MS, announceInSidebar, announceSaved, clearSavedFeedback } from "../savedFeedback";
 import { SaveButton, SaveTargetContext } from "./SaveButton";
@@ -99,7 +99,7 @@ const state: SidebarState = {
 
 function Panel({ chooseConflictResolution }: { chooseConflictResolution?: () => Promise<"reload" | "overwrite"> }) {
   const [current, setCurrent] = useState(state);
-  return <AccessContext.Provider value="Architect">
+  return <AccessContext.Provider value={systemAccess("Architect")}>
     <SidebarPanels
       selection={{ kind: "component", id: "crm" }}
       sidebarState={current}
@@ -145,7 +145,7 @@ describe("detail panel save (#117)", () => {
 
 function SidebarHarness() {
   const [current, setCurrent] = useState(state);
-  return <AccessContext.Provider value="Architect">
+  return <AccessContext.Provider value={systemAccess("Architect")}>
     <Sidebar onSelect={() => undefined} selection={null} sidebarState={current} onStateChange={setCurrent} onOpenDiagram={() => undefined} activeDiagramId={null} defaultOpen />
   </AccessContext.Provider>;
 }
