@@ -4,10 +4,11 @@ import { planImport } from "../../importExport/importPlan.js";
 import { SecretUnreadableError, createSecretBox, integrationSecret } from "../secretBox.js";
 import { ServiceNowClient, ServiceNowError, type FetchLike } from "./servicenowClient.js";
 import { IntegrationInputError, defaultSettings, normalizeInstanceUrl, parseSettings } from "./servicenowConfig.js";
-import { ciExternalId, isServiceNowExternalId, snapshotHash, snapshotToImportFile } from "./servicenowMapping.js";
+import { ciExternalId, isServiceNowExternalId, snapshotHash, snapshotToImportFile } from "../mapping.js";
 import { MOCK_OAUTH, startMockServiceNow, sysId, type MockServiceNow } from "./mockServiceNow.js";
-import { planRemovals } from "./servicenowRemovals.js";
-import { isAutoSyncDue } from "./servicenowSync.js";
+import { planRemovals } from "../removals.js";
+import { isAutoSyncDue } from "../sync.js";
+import { lockedComponentFields, lockedConnectionFields } from "../ownership.js";
 
 const state = buildInitialSidebarStateForCompany("company-sn-test", false);
 
@@ -186,7 +187,7 @@ describe("mapping into the import pipeline", () => {
 
   it("shows CIs without a name as errors instead of dropping them silently", () => {
     const settings = defaultSettings(state);
-    const file = snapshotToImportFile({ items: [{ sysId: sysId("x"), name: "", description: "", className: "cmdb_ci_appl", mappedClass: "cmdb_ci_appl" }], relations: [], warnings: [], complete: true }, settings);
+    const file = snapshotToImportFile({ items: [{ id: sysId("x"), name: "", description: "", className: "cmdb_ci_appl", mappedClass: "cmdb_ci_appl" }], relations: [], warnings: [], complete: true }, settings);
     const plan = planImport(state, file);
     expect(plan.summary.elements.error).toBe(1);
     expect(plan.rows[0].errors.join(" ")).toMatch(/Name fehlt/);
@@ -272,7 +273,7 @@ describe("CIs that are gone in ServiceNow", () => {
       expect(denied.nextState.connections).toHaveLength(current.connections.length);
       expect(planRemovals(current, { ...snapshot, complete: false }, allowAll).blockedReason).toMatch(/nicht vollständig/);
       const empty = planRemovals(current, { items: [], relations: [], complete: true }, allowAll);
-      expect(empty.blockedReason).toMatch(/keine CIs/);
+      expect(empty.blockedReason).toMatch(/keine Einträge/);
       expect(empty.nextState).toBe(current);
     } finally {
       await mock.close();
@@ -290,5 +291,71 @@ describe("daily automatic sync schedule", () => {
     expect(isAutoSyncDue({ settings: on, lastSyncAt: new Date(now - 25 * 3600_000), lastSyncSummary: null }, now)).toBe(true);
     expect(isAutoSyncDue({ settings: on, lastSyncAt: null, lastSyncSummary: { error: "x", attemptedAt: new Date(now - 10 * 60_000).toISOString() } }, now)).toBe(false);
     expect(isAutoSyncDue({ settings: on, lastSyncAt: null, lastSyncSummary: { error: "x", attemptedAt: new Date(now - 2 * 3600_000).toISOString() } }, now)).toBe(true);
+  });
+});
+
+describe("field mappings (CI field → EAM property)", () => {
+  const propertyKeys = new Map(state.componentTypes.map((type) => [type.id, new Set(type.customPropertyKeys ?? [])]));
+
+  it("reads mapped fields as display values, fills only types that have the property and tracks changes", async () => {
+    const mock = await startMockServiceNow();
+    try {
+      const settings = { ...defaultSettings(state), filter: "operational_status=1" };
+      expect(settings.fieldMappings.map((item) => `${item.field}→${item.property}`)).toEqual(["owned_by→owner", "version→version", "environment→environment", "os→platform"]);
+      const client = new ServiceNowClient({ instanceUrl: mock.url, username: "eam.integration", password: "geheim-123" });
+      const snapshot = await client.snapshot(settings);
+      // Referenzfeld als Name, nicht als sys_id; Klasse weiterhin als Tabellenname.
+      const erpItem = snapshot.items.find((item) => item.name === "SAP ERP");
+      expect(erpItem).toMatchObject({ className: "cmdb_ci_business_app", fields: { owned_by: "Anna Becker", version: "S/4HANA 2023" } });
+      expect(mock.requests.some((line) => line.includes("sysparm_display_value=all"))).toBe(true);
+
+      const plan = planImport(state, snapshotToImportFile(snapshot, settings, propertyKeys));
+      expect(plan.fileErrors).toEqual([]);
+      expect(plan.fileWarnings).toEqual([]);
+      expect(plan.rows.flatMap((row) => row.warnings).filter((text) => text.includes("Eigenschaft"))).toEqual([]);
+      expect(plan.nextState.components.find((item) => item.name === "SAP ERP")?.properties).toEqual({ owner: "Anna Becker", version: "S/4HANA 2023" });
+      expect(plan.nextState.components.find((item) => item.name === "srv-erp-01")?.properties).toEqual({ platform: "Linux Red Hat", environment: "Production" });
+
+      // Neuer Owner in ServiceNow → genau diese Änderung im EAM.
+      mock.data.cis.find((item) => item.name === "SAP ERP")!.extra!.owned_by = { value: sysId("user:Jonas Weber"), display: "Jonas Weber" };
+      const again = planImport(plan.nextState, snapshotToImportFile(await client.snapshot(settings), settings, propertyKeys));
+      expect(again.summary.elements.changed).toBe(1);
+      expect(again.rows.find((row) => row.status === "changed")?.changes).toEqual([{ field: "owner", from: "Anna Becker", to: "Jonas Weber" }]);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it("validates field mappings against the mapped component types", () => {
+    const base = defaultSettings(state);
+    expect(parseSettings({ ...base, fieldMappings: undefined }, state).fieldMappings).toEqual([]);
+    const bad = [
+      [{ field: "Owned By", property: "owner" }],
+      [{ field: "name", property: "owner" }],
+      [{ field: "owned_by", property: "gibt-es-nicht" }],
+      [{ field: "owned_by", property: "owner" }, { field: "managed_by", property: "owner" }],
+      // Eigenschaft eines Typs, der gar nicht zugeordnet ist (Business Capability hat „criticality“).
+      [{ field: "business_criticality", property: "criticality" }]
+    ];
+    for (const fieldMappings of bad) expect(() => parseSettings({ ...base, fieldMappings }, state), JSON.stringify(fieldMappings)).toThrow(IntegrationInputError);
+  });
+});
+
+describe("fields owned by ServiceNow", () => {
+  const managed = new Map([["ct-app", ["owner"]]]);
+  const component = { id: "c1", name: "SAP ERP", componentTypeId: "ct-app", description: "ERP", externalId: ciExternalId(sysId("ci:SAP ERP")), properties: { owner: "Anna", notiz: "x" } };
+
+  it("refuses changes to name, type, description, external id and mapped properties – everything else stays free", () => {
+    expect(lockedComponentFields(component, { ...component }, managed)).toEqual([]);
+    expect(lockedComponentFields(component, { name: "Neu", description: "anders", componentTypeId: "ct-x", externalId: "" }, managed)).toEqual(["Name", "Typ", "Beschreibung", "Externe ID"]);
+    expect(lockedComponentFields(component, { properties: { owner: "Bob", notiz: "x" } }, managed)).toEqual(["owner"]);
+    expect(lockedComponentFields(component, { properties: { owner: "Anna", notiz: "eigene Notiz" } }, managed)).toEqual([]);
+    expect(lockedComponentFields({ ...component, externalId: "sap:4711" }, { name: "Neu" }, managed)).toEqual([]);
+  });
+
+  it("protects type and endpoints of imported connections", () => {
+    const connection = { id: "r1", name: "", connectionTypeId: "dep", sourceComponentId: "a", targetComponentId: "b", description: "", externalId: "servicenow:rel:abc" };
+    expect(lockedConnectionFields(connection, { name: "frei", description: "frei" })).toEqual([]);
+    expect(lockedConnectionFields(connection, { sourceComponentId: "c", connectionTypeId: "x" })).toEqual(["Typ", "Quelle"]);
   });
 });

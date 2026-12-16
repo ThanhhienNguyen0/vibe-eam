@@ -1,9 +1,9 @@
-import type { SidebarState } from "../../Sidebar/sidebarTypes.js";
-import type { ServiceNowSnapshot } from "./servicenowClient.js";
-import { EXTERNAL_PREFIX, RELATION_PREFIX } from "./servicenowMapping.js";
+import type { SidebarState } from "../Sidebar/sidebarTypes.js";
+import type { SourceSnapshot } from "./provider.js";
+import { EXTERNAL_PREFIX, RELATION_MARK } from "./mapping.js";
 
 /**
- * Elemente, die aus ServiceNow übernommen wurden, dort aber nicht mehr im Abgleichsumfang liegen
+ * Elemente, die aus einem Quellsystem übernommen wurden, dort aber nicht mehr im Abgleichsumfang liegen
  * (gelöscht, ausgefiltert oder Klasse nicht mehr zugeordnet). Entfernt wird nur auf ausdrücklichen Wunsch.
  */
 export interface PlannedRemoval {
@@ -26,15 +26,18 @@ export interface RemovalPlan {
 
 export type RemovalDenied = (resource: "component" | "connection", typeId: string) => string | null;
 
-export function planRemovals(state: SidebarState, snapshot: Pick<ServiceNowSnapshot, "items" | "relations" | "complete">, denied: RemovalDenied): RemovalPlan {
-  const ciIds = new Set(snapshot.items.map((item) => item.sysId));
-  const relationIds = new Set(snapshot.relations.map((relation) => relation.sysId));
-  const isCi = (externalId?: string) => !!externalId?.startsWith(EXTERNAL_PREFIX) && !externalId.startsWith(RELATION_PREFIX);
+export function planRemovals(state: SidebarState, snapshot: Pick<SourceSnapshot, "items" | "relations" | "complete">, denied: RemovalDenied,
+  source: { externalPrefix: string; label: string } = { externalPrefix: EXTERNAL_PREFIX, label: "ServiceNow" }): RemovalPlan {
+  const prefix = source.externalPrefix;
+  const relationPrefix = `${prefix}${RELATION_MARK}`;
+  const ciIds = new Set(snapshot.items.map((item) => item.id));
+  const relationIds = new Set(snapshot.relations.map((relation) => relation.id));
+  const isCi = (externalId?: string) => !!externalId?.startsWith(prefix) && !externalId.startsWith(relationPrefix);
 
-  const missingComponents = state.components.filter((item) => isCi(item.externalId) && !ciIds.has(item.externalId!.slice(EXTERNAL_PREFIX.length)));
+  const missingComponents = state.components.filter((item) => isCi(item.externalId) && !ciIds.has(item.externalId!.slice(prefix.length)));
   const missingComponentIds = new Set(missingComponents.map((item) => item.id));
-  const missingConnections = state.connections.filter((item) => item.externalId?.startsWith(RELATION_PREFIX)
-    && !relationIds.has(item.externalId.slice(RELATION_PREFIX.length))
+  const missingConnections = state.connections.filter((item) => item.externalId?.startsWith(relationPrefix)
+    && !relationIds.has(item.externalId.slice(relationPrefix.length))
     && !missingComponentIds.has(item.sourceComponentId) && !missingComponentIds.has(item.targetComponentId));
 
   const names = new Map(state.components.map((item) => [item.id, item.name]));
@@ -63,9 +66,9 @@ export function planRemovals(state: SidebarState, snapshot: Pick<ServiceNowSnaps
 
   // Schutz vor versehentlichem Massenlöschen: nur bei vollständigem Abzug und wenn überhaupt etwas gelesen wurde.
   const blockedReason = !snapshot.complete
-    ? "ServiceNow wurde nicht vollständig gelesen (Obergrenze erreicht). Entfernen ist deshalb gesperrt."
+    ? `${source.label} wurde nicht vollständig gelesen (Obergrenze erreicht). Entfernen ist deshalb gesperrt.`
     : snapshot.items.length === 0
-      ? "ServiceNow hat keine CIs geliefert. Zum Schutz vor versehentlichem Löschen wird nichts entfernt – Filter und Zuordnung prüfen."
+      ? `${source.label} hat keine Einträge geliefert. Zum Schutz vor versehentlichem Löschen wird nichts entfernt – Filter und Zuordnung prüfen.`
       : undefined;
   if (blockedReason || removals.length === 0) return { removals, blockedReason, nextState: state };
 

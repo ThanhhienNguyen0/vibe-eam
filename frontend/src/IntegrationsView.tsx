@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Plug, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowRight, CheckCircle2, CircleAlert, History, Plug, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { ImportPlanPreview, describeImportResult } from "./ImportDialog";
 import {
-  CLASS_SUGGESTIONS,
-  RELATION_SUGGESTIONS,
-  integrationApi,
+  INTEGRATION_KINDS,
+  PROVIDERS,
+  integrationApiFor,
+  refreshIntegrationInfo,
+  useIntegrationInfo,
+  type IntegrationKind,
+  type SyncHistoryEntry,
   type ServiceNowConfig,
   type ServiceNowForm,
   type ServiceNowPreview,
@@ -15,16 +19,21 @@ import type { RowStatus } from "./transferApi";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 
 interface Props {
+  kind: IntegrationKind;
   sidebarState: Pick<SidebarState, "componentTypes" | "connectionTypes">;
+  /** Umschalter zwischen den Quellsystemen (oben auf der Seite). */
+  switcher?: ReactNode;
   /** Nach einer Übernahme das Modell neu laden. */
   onModelChanged: () => Promise<void> | void;
 }
+
+type Notice = { tone: "ok" | "error"; text: string } | null;
 
 const SHEET_LABELS = { elements: "Komponente", relations: "Verbindung" } as const;
 
 const message = (cause: unknown, fallback: string) => (cause instanceof Error && cause.message ? cause.message : fallback);
 
-function formatDate(value: string | null): string {
+function formatDate(value: string | null | undefined): string {
   if (!value) return "";
   return new Date(value).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
 }
@@ -37,17 +46,93 @@ export function integrationDirty(config: ServiceNowConfig | null, form: ServiceN
     || JSON.stringify(settings) !== JSON.stringify(config.settings);
 }
 
+function InlineNotice({ notice }: { notice: Notice }) {
+  if (!notice) return null;
+  const ok = notice.tone === "ok";
+  return (
+    <p className={`int-inline-notice int-inline-notice--${notice.tone}`} role={ok ? "status" : "alert"}>
+      {ok ? <CheckCircle2 size={15} aria-hidden="true" /> : <CircleAlert size={15} aria-hidden="true" />}
+      <span>{notice.text}</span>
+    </p>
+  );
+}
+
+function describeRun(entry: SyncHistoryEntry): string {
+  if (!entry.succeeded) return entry.error ?? "Fehlgeschlagen.";
+  const parts = [
+    entry.created ? `${entry.created} neu` : "",
+    entry.changed ? `${entry.changed} geändert` : "",
+    entry.removed ? `${entry.removed} entfernt` : "",
+    entry.skipped ? `${entry.skipped} fehlerhafte übersprungen` : ""
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : "Keine Änderungen";
+}
+
+function SyncHistory({ entries }: { entries: SyncHistoryEntry[] }) {
+  return (
+    <section className="int-card" aria-label="Verlauf">
+      <header className="int-card-head">
+        <span className="int-step int-step--icon" aria-hidden="true"><History size={14} /></span>
+        <div>
+          <h3>Verlauf</h3>
+          <p className="int-sub">Die letzten {entries.length} Abgleiche. Einzelheiten stehen im Audit-Log.</p>
+        </div>
+      </header>
+      <div className="int-card-body">
+        <div className="int-history-wrap">
+          <table className="int-history">
+            <thead><tr><th>Zeitpunkt</th><th>Ausgelöst von</th><th>Ergebnis</th></tr></thead>
+            <tbody>
+              {entries.map((entry) => (
+                <tr key={entry.at} className={entry.succeeded ? undefined : "int-history-failed"}>
+                  <td>{formatDate(entry.at)}</td>
+                  <td>{entry.automatic ? "Automatisch" : entry.actor}</td>
+                  <td>
+                    {entry.succeeded
+                      ? describeRun(entry)
+                      : <span className="int-history-error"><CircleAlert size={13} aria-hidden="true" /> {describeRun(entry)}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function StepCard({ step, title, hint, children, footer, label }: { step: number; title: string; hint?: ReactNode; children: ReactNode; footer?: ReactNode; label?: string }) {
+  return (
+    <section className="int-card" aria-label={label ?? title}>
+      <header className="int-card-head">
+        <span className="int-step" aria-hidden="true">{step}</span>
+        <div>
+          <h3>{title}</h3>
+          {hint && <p className="int-sub">{hint}</p>}
+        </div>
+      </header>
+      <div className="int-card-body">{children}</div>
+      {footer && <footer className="int-card-foot">{footer}</footer>}
+    </section>
+  );
+}
+
 /**
- * #157: ServiceNow-CMDB anbinden. Verwaltende hinterlegen Zugang und Zuordnung; wer importieren darf,
+ * #157: Eine CMDB (ServiceNow, Jira Assets) anbinden. Verwaltende hinterlegen Verbindung und Zuordnung; wer importieren darf,
  * gleicht ab – immer erst als Vorschau, dann bewusst übernehmen.
  */
-export default function IntegrationsView({ sidebarState, onModelChanged }: Props) {
+export default function IntegrationsView({ kind, switcher, sidebarState, onModelChanged }: Props) {
+  const meta = PROVIDERS[kind];
+  const integrationApi = useMemo(() => integrationApiFor(kind), [kind]);
   const [config, setConfig] = useState<ServiceNowConfig | null>(null);
   const [form, setForm] = useState<ServiceNowForm>({ instanceUrl: "", username: "", password: "" });
   const [settings, setSettings] = useState<ServiceNowSettings | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<"" | "load" | "save" | "test" | "preview" | "commit">("load");
-  const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [testNotice, setTestNotice] = useState<Notice>(null);
+  const [saveNotice, setSaveNotice] = useState<Notice>(null);
+  const [syncNotice, setSyncNotice] = useState<Notice>(null);
   const [preview, setPreview] = useState<ServiceNowPreview | null>(null);
   const [result, setResult] = useState<(ServiceNowPreview & { applied: boolean; removed: number }) | null>(null);
   const [skipInvalid, setSkipInvalid] = useState(false);
@@ -70,31 +155,51 @@ export default function IntegrationsView({ sidebarState, onModelChanged }: Props
     } finally {
       setBusy("");
     }
-  }, [apply]);
+  }, [apply, integrationApi]);
 
   useEffect(() => { void load(); }, [load]);
 
+  // „Gespeichert“ nach ein paar Sekunden ausblenden, Fehler bleiben stehen.
+  useEffect(() => {
+    if (saveNotice?.tone !== "ok") return;
+    const timer = window.setTimeout(() => setSaveNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [saveNotice]);
+
   const componentTypes = useMemo(() => sidebarState.componentTypes.filter((type) => !type.isAbstract), [sidebarState.componentTypes]);
+  const typeName = (id: string) => componentTypes.find((type) => type.id === id)?.name ?? "– unbekannter Typ –";
+  const connectionName = (id: string) => sidebarState.connectionTypes.find((type) => type.id === id)?.name ?? "– unbekannter Typ –";
+  // Eigenschaften der zugeordneten Typen – nur dorthin kann ein Feld geschrieben werden.
+  const propertyOptions = useMemo(() => {
+    const mapped = new Set((settings?.classMappings ?? []).map((mapping) => mapping.componentTypeId));
+    const owners = new Map<string, string[]>();
+    for (const type of componentTypes.filter((item) => mapped.has(item.id))) {
+      for (const key of type.customPropertyKeys ?? []) owners.set(key, [...(owners.get(key) ?? []), type.name]);
+    }
+    return [...owners].map(([key, types]) => ({ key, types })).sort((a, b) => a.key.localeCompare(b.key, "de"));
+  }, [componentTypes, settings?.classMappings]);
   const dirty = integrationDirty(config, form, settings);
   const canManage = !!config?.canManage;
   const oauth = settings?.authMode === "oauth";
-  const secretLabel = oauth ? "Client-Secret" : "Passwort";
+  const secret = oauth ? { label: "Client-Secret", nominative: "Das Client-Secret", accusative: "das Client-Secret" } : meta.secret;
   const missingPassword = !!config && !!settings && (!config.hasPassword || form.instanceUrl.trim() !== config.instanceUrl
     || form.username.trim() !== config.username || settings.authMode !== config.settings.authMode) && !form.password;
 
   async function save(): Promise<boolean> {
     if (!config || !settings) return false;
     setBusy("save");
-    setNotice(null);
+    setSaveNotice(null);
     try {
       await integrationApi.save({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings, config.version);
       apply(await integrationApi.get());
+      void refreshIntegrationInfo(kind);
       setPreview(null);
       setResult(null);
-      setNotice({ tone: "ok", text: `Gespeichert. Das ${secretLabel} liegt verschlüsselt auf dem Server.` });
+      setTestNotice(null);
+      setSaveNotice({ tone: "ok", text: `Gespeichert. ${secret.nominative} liegt verschlüsselt auf dem Server.` });
       return true;
     } catch (cause) {
-      setNotice({ tone: "error", text: message(cause, "Speichern fehlgeschlagen.") });
+      setSaveNotice({ tone: "error", text: message(cause, "Speichern fehlgeschlagen.") });
       return false;
     } finally {
       setBusy("");
@@ -102,21 +207,21 @@ export default function IntegrationsView({ sidebarState, onModelChanged }: Props
   }
 
   usePendingEdit(dirty && canManage ? {
-    label: "der ServiceNow-Einstellungen",
+    label: `der ${meta.compound}-Einstellungen`,
     canSave: !missingPassword,
-    blockedReason: missingPassword ? `Bitte das ${secretLabel} eingeben.` : undefined,
+    blockedReason: missingPassword ? `Bitte ${secret.accusative} eingeben.` : undefined,
     save,
     scope: "page"
   } : null);
 
   async function testConnection() {
     setBusy("test");
-    setNotice(null);
+    setTestNotice(null);
     try {
       const response = await integrationApi.test({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings?.authMode ?? "basic");
-      setNotice({ tone: "ok", text: response.message });
+      setTestNotice({ tone: "ok", text: response.message });
     } catch (cause) {
-      setNotice({ tone: "error", text: message(cause, "Der Verbindungstest ist fehlgeschlagen.") });
+      setTestNotice({ tone: "error", text: message(cause, "Der Verbindungstest ist fehlgeschlagen.") });
     } finally {
       setBusy("");
     }
@@ -124,16 +229,19 @@ export default function IntegrationsView({ sidebarState, onModelChanged }: Props
 
   async function loadPreview() {
     setBusy("preview");
-    setNotice(null);
+    setSyncNotice(null);
     setPreview(null);
     setResult(null);
     setSkipInvalid(false);
     setRemoveMissing(false);
     setStatusFilter("all");
     try {
-      setPreview(await integrationApi.preview());
+      const next = await integrationApi.preview();
+      setPreview(next);
+      // Nichts zu tun außer dauerhaft ungültigen Einträgen: gleich diese zeigen statt der ganzen Liste.
+      if (next.applicableRows === 0 && next.removals.length === 0 && next.errorCount > 0) setStatusFilter("error");
     } catch (cause) {
-      setNotice({ tone: "error", text: message(cause, "ServiceNow konnte nicht gelesen werden.") });
+      setSyncNotice({ tone: "error", text: message(cause, `${meta.label} konnte nicht gelesen werden.`) });
     } finally {
       setBusy("");
     }
@@ -142,14 +250,14 @@ export default function IntegrationsView({ sidebarState, onModelChanged }: Props
   async function commit() {
     if (!preview) return;
     setBusy("commit");
-    setNotice(null);
+    setSyncNotice(null);
     try {
       const committed = await integrationApi.commit(preview, skipInvalid, removeMissing && preview.removableCount > 0);
       setResult(committed);
       await onModelChanged();
       apply(await integrationApi.get());
     } catch (cause) {
-      setNotice({ tone: "error", text: message(cause, "Die Übernahme ist fehlgeschlagen.") });
+      setSyncNotice({ tone: "error", text: message(cause, "Die Übernahme ist fehlgeschlagen.") });
     } finally {
       setBusy("");
     }
@@ -157,219 +265,370 @@ export default function IntegrationsView({ sidebarState, onModelChanged }: Props
 
   const updateSettings = (change: Partial<ServiceNowSettings>) => setSettings((current) => (current ? { ...current, ...change } : current));
 
-  if (loadError) return <section className="home-view integrations-view"><div className="error-banner" role="alert">{loadError}</div></section>;
-  if (!config || !settings) return <section className="home-view integrations-view"><p className="muted">Lade Integrationen…</p></section>;
+  if (loadError) return <section className="home-view integrations-view"><div className="int-page">{switcher}<div className="error-banner" role="alert">{loadError}</div></div></section>;
+  if (!config || !settings) return <section className="home-view integrations-view"><div className="int-page">{switcher}<p className="muted">Lade Integrationen…</p></div></section>;
 
-  const readOnly = !canManage;
-  const canPreview = config.canSync && config.configured && !dirty && busy === "";
+  const locked = busy !== "";
+  const canPreview = config.canSync && config.configured && !dirty && !locked;
   const removing = !!preview && removeMissing && preview.removableCount > 0;
   const importReady = !!preview && (preview.canCommit || (preview.canCommitValidOnly && skipInvalid) || (preview.errorCount === 0 && removing));
-  const canCommit = !!preview && !result && busy === "" && importReady && (preview.applicableRows > 0 || removing);
+  const canCommit = !!preview && !result && !locked && importReady && (preview.applicableRows > 0 || removing);
   const commitCount = (preview?.applicableRows ?? 0) + (removing ? preview!.removableCount : 0);
-  const lastAttemptFailed = !!config.lastSyncSummary?.error;
+  const summary = config.lastSyncSummary;
+  const lastAttemptFailed = !!summary?.error;
+  // Aktuell = nichts Neues, nichts Geändertes, nichts zu entfernen. Dauerhaft ungültige Einträge (z. B. vom Metamodell
+  // nicht erlaubte Beziehungen) ändern daran nichts, sie werden darunter genannt.
+  const upToDate = !!preview && preview.applicableRows === 0 && preview.removals.length === 0 && preview.fileErrors.length === 0;
+
+  const lastSyncText = config.lastSyncAt
+    ? `${formatDate(config.lastSyncAt)}${summary && !lastAttemptFailed ? ` · ${summary.created ?? 0} neu, ${summary.changed ?? 0} geändert${summary.removed ? `, ${summary.removed} entfernt` : ""}${summary.automatic ? " (automatisch)" : ""}` : ""}`
+    : "Noch kein Abgleich";
 
   return (
     <section className="home-view integrations-view" aria-label="Integrationen">
-      <header className="integrations-head">
-        <div>
-          <h2><Plug size={18} /> ServiceNow CMDB</h2>
-          <p className="muted">
-            Übernimmt Anwendungen, Server, Datenbanken und ihre Abhängigkeiten aus der CMDB ins Architekturmodell.
-            Die Schnittstelle liest nur – in ServiceNow wird nichts verändert. Bereits übernommene Elemente werden über
-            die ServiceNow-ID wiedererkannt und aktualisiert, nicht doppelt angelegt.
-          </p>
-        </div>
-        <span className={`integrations-status${config.configured ? " integrations-status--ok" : ""}`}>
-          {config.configured ? "Eingerichtet" : "Nicht eingerichtet"}
-        </span>
-      </header>
-      {config.configured && (
-        <p className="integrations-meta">
-          {config.instanceUrl}
-          {config.lastSyncAt ? ` · Letzter Abgleich ${formatDate(config.lastSyncAt)}` : " · Noch kein Abgleich"}
-          {config.lastSyncSummary && !lastAttemptFailed ? ` (${config.lastSyncSummary.created ?? 0} neu, ${config.lastSyncSummary.changed ?? 0} geändert${config.lastSyncSummary.removed ? `, ${config.lastSyncSummary.removed} entfernt` : ""}${config.lastSyncSummary.automatic ? ", automatisch" : ""})` : ""}
-          {config.settings.autoSync ? " · Täglicher Abgleich an" : ""}
-        </p>
-      )}
-      {lastAttemptFailed && (
-        <div className="import-warning-box" role="status"><TriangleAlert size={14} /><span>Letzter {config.lastSyncSummary?.automatic ? "automatischer " : ""}Abgleich fehlgeschlagen{config.lastSyncSummary?.attemptedAt ? ` (${formatDate(config.lastSyncSummary.attemptedAt)})` : ""}: {config.lastSyncSummary?.error}</span></div>
-      )}
+      <div className="int-page">
+        {switcher}
+        <header className="int-header">
+          <span className="int-logo" aria-hidden="true"><Plug size={20} /></span>
+          <div className="int-header-text">
+            <h2>
+              {meta.title}
+              <span className={`int-pill${config.configured ? " int-pill--ok" : ""}`}>{config.configured ? "Eingerichtet" : "Nicht eingerichtet"}</span>
+            </h2>
+            <p>
+              {meta.description}
+            </p>
+          </div>
+        </header>
 
-      {notice && (
-        <div className={notice.tone === "ok" ? "user-notice" : "error-banner"} role={notice.tone === "ok" ? "status" : "alert"}>{notice.text}</div>
-      )}
+        {config.configured && (
+          <dl className="int-facts">
+            <div><dt>{kind === "jira-assets" ? "Jira-Seite" : "Instanz"}</dt><dd title={config.instanceUrl}>{config.instanceUrl}</dd></div>
+            <div><dt>Letzter Abgleich</dt><dd>{lastSyncText}</dd></div>
+            <div><dt>Automatischer Abgleich</dt><dd>{config.settings.autoSync ? "Täglich" : "Aus"}</dd></div>
+          </dl>
+        )}
+        {lastAttemptFailed && (
+          <div className="int-alert" role="status">
+            <TriangleAlert size={16} aria-hidden="true" />
+            <span>
+              Letzter {summary?.automatic ? "automatischer " : ""}Abgleich fehlgeschlagen{summary?.attemptedAt ? ` (${formatDate(summary.attemptedAt)})` : ""}: {summary?.error}
+            </span>
+          </div>
+        )}
 
-      <div className="integrations-grid">
-        <fieldset className="integrations-card" disabled={readOnly || busy !== ""}>
-          <legend>Zugang</legend>
-          {readOnly && <p className="muted">Den Zugang richtet eine Person mit dem Recht „Integrationen verwalten“ ein.</p>}
-          <label>Adresse der Instanz
-            <input value={form.instanceUrl} placeholder="https://firma.service-now.com" onChange={(event) => setForm({ ...form, instanceUrl: event.target.value })} />
-          </label>
-          {!readOnly && (
-            <>
-              <div className="integrations-auth" role="radiogroup" aria-label="Anmeldeart">
-                <label><input type="radio" name="sn-auth" checked={!oauth} onChange={() => updateSettings({ authMode: "basic" })} /> Benutzer &amp; Passwort</label>
-                <label><input type="radio" name="sn-auth" checked={oauth} onChange={() => updateSettings({ authMode: "oauth" })} /> OAuth (Client Credentials)</label>
+        {canManage ? (
+          <>
+            <StepCard step={1} title="Verbindung" hint={meta.connectionHint}
+              footer={(
+                <>
+                  <button type="button" className="int-btn" onClick={() => void testConnection()} disabled={locked || missingPassword || !form.instanceUrl.trim() || !form.username.trim()}>
+                    {busy === "test" ? "Teste…" : "Verbindung testen"}
+                  </button>
+                  <InlineNotice notice={testNotice} />
+                </>
+              )}>
+              <div className="int-form">
+                <label className="int-field int-span-2">
+                  <span className="int-label">{meta.instanceLabel}</span>
+                  <input className="int-input" value={form.instanceUrl} placeholder={meta.urlPlaceholder} disabled={locked}
+                    onChange={(event) => setForm({ ...form, instanceUrl: event.target.value })} />
+                </label>
+                {meta.supportsOAuth && (
+                <div className="int-field int-span-2">
+                  <span className="int-label" id="sn-auth-label">Anmeldung</span>
+                  <div className="int-segmented" role="radiogroup" aria-labelledby="sn-auth-label">
+                    <label className={!oauth ? "active" : undefined}>
+                      <input type="radio" name="sn-auth" checked={!oauth} disabled={locked} onChange={() => updateSettings({ authMode: "basic" })} />
+                      Benutzer &amp; Passwort
+                    </label>
+                    <label className={oauth ? "active" : undefined}>
+                      <input type="radio" name="sn-auth" checked={oauth} disabled={locked} onChange={() => updateSettings({ authMode: "oauth" })} />
+                      OAuth (Client Credentials)
+                    </label>
+                  </div>
+                </div>
+                )}
+                <label className="int-field">
+                  <span className="int-label">{oauth ? "Client-ID (OAuth-Anwendung in ServiceNow)" : meta.accountLabel}</span>
+                  <input className="int-input" value={form.username} autoComplete="off" disabled={locked} onChange={(event) => setForm({ ...form, username: event.target.value })} />
+                </label>
+                <label className="int-field">
+                  <span className="int-label">{secret.label}</span>
+                  <input
+                    className="int-input"
+                    type="password"
+                    value={form.password}
+                    autoComplete="new-password"
+                    disabled={locked}
+                    placeholder={config.hasPassword ? "gespeichert – leer lassen zum Beibehalten" : ""}
+                    onChange={(event) => setForm({ ...form, password: event.target.value })}
+                  />
+                </label>
               </div>
-              <label>{oauth ? "Client-ID (OAuth-Anwendung in ServiceNow)" : "Benutzer (Integrationskonto, nur Leserechte)"}
-                <input value={form.username} autoComplete="off" onChange={(event) => setForm({ ...form, username: event.target.value })} />
-              </label>
-              <label>{secretLabel}
-                <input
-                  type="password"
-                  value={form.password}
-                  autoComplete="new-password"
-                  placeholder={config.hasPassword ? "gespeichert – leer lassen zum Beibehalten" : ""}
-                  onChange={(event) => setForm({ ...form, password: event.target.value })}
-                />
-              </label>
-              <div className="integrations-actions">
-                <button type="button" onClick={() => void testConnection()} disabled={missingPassword || !form.instanceUrl.trim() || !form.username.trim()}>
-                  {busy === "test" ? "Teste…" : "Verbindung testen"}
-                </button>
-              </div>
-            </>
-          )}
-        </fieldset>
+            </StepCard>
 
-        <fieldset className="integrations-card" disabled={readOnly || busy !== ""}>
-          <legend>Zuordnung</legend>
-          <table className="integrations-map">
-            <thead><tr><th>CI-Klasse (Tabelle)</th><th>wird zu Komponententyp</th><th aria-label="Aktionen" /></tr></thead>
-            <tbody>
-              {settings.classMappings.map((mapping, index) => (
-                <tr key={index}>
-                  <td><input aria-label="CI-Klasse" list="sn-classes" value={mapping.className} onChange={(event) => updateSettings({ classMappings: settings.classMappings.map((item, i) => (i === index ? { ...item, className: event.target.value } : item)) })} /></td>
-                  <td>
-                    <select aria-label="Komponententyp" value={mapping.componentTypeId} onChange={(event) => updateSettings({ classMappings: settings.classMappings.map((item, i) => (i === index ? { ...item, componentTypeId: event.target.value } : item)) })}>
+            <StepCard step={2} title="Zuordnung" hint={meta.mappingHint}>
+              <div className="int-map-group">
+                <div className="int-map-head"><span>{meta.classColumn}</span><span aria-hidden="true" /><span>Komponententyp im EAM</span><span aria-hidden="true" /></div>
+                {settings.classMappings.map((mapping, index) => (
+                  <div className="int-map-row" key={index}>
+                    <input className="int-input" aria-label={meta.classAria} list="sn-classes" value={mapping.className} placeholder={meta.classPlaceholder} disabled={locked}
+                      onChange={(event) => updateSettings({ classMappings: settings.classMappings.map((item, i) => (i === index ? { ...item, className: event.target.value } : item)) })} />
+                    <ArrowRight size={16} className="int-map-arrow" aria-hidden="true" />
+                    <select className="int-input" aria-label="Komponententyp" value={mapping.componentTypeId} disabled={locked}
+                      onChange={(event) => updateSettings({ classMappings: settings.classMappings.map((item, i) => (i === index ? { ...item, componentTypeId: event.target.value } : item)) })}>
                       {!componentTypes.some((type) => type.id === mapping.componentTypeId) && <option value={mapping.componentTypeId}>– bitte wählen –</option>}
                       {componentTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
                     </select>
-                  </td>
-                  <td><button type="button" className="integrations-remove" aria-label={`${mapping.className || "Zeile"} entfernen`} onClick={() => updateSettings({ classMappings: settings.classMappings.filter((_, i) => i !== index) })}><Trash2 size={14} /></button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!readOnly && <button type="button" className="integrations-add" onClick={() => updateSettings({ classMappings: [...settings.classMappings, { className: "", componentTypeId: componentTypes[0]?.id ?? "" }] })}><Plus size={14} /> CI-Klasse</button>}
+                    <button type="button" className="int-icon-btn" title="Zeile entfernen" aria-label={`${mapping.className || "Zeile"} entfernen`} disabled={locked}
+                      onClick={() => updateSettings({ classMappings: settings.classMappings.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
+                  </div>
+                ))}
+                <button type="button" className="int-add-btn" disabled={locked}
+                  onClick={() => updateSettings({ classMappings: [...settings.classMappings, { className: "", componentTypeId: componentTypes[0]?.id ?? "" }] })}>
+                  <Plus size={14} /> {meta.addClass}
+                </button>
+              </div>
 
-          <table className="integrations-map">
-            <thead><tr><th>Beziehungstyp</th><th>wird zu Verbindungstyp</th><th aria-label="Aktionen" /></tr></thead>
-            <tbody>
-              {settings.relationMappings.map((mapping, index) => (
-                <tr key={index}>
-                  <td><input aria-label="Beziehungstyp" list="sn-relations" value={mapping.relationType} onChange={(event) => updateSettings({ relationMappings: settings.relationMappings.map((item, i) => (i === index ? { ...item, relationType: event.target.value } : item)) })} /></td>
-                  <td>
-                    <select aria-label="Verbindungstyp" value={mapping.connectionTypeId} onChange={(event) => updateSettings({ relationMappings: settings.relationMappings.map((item, i) => (i === index ? { ...item, connectionTypeId: event.target.value } : item)) })}>
+              <div className="int-map-group">
+                <div className="int-map-head"><span>{meta.relationColumn}</span><span aria-hidden="true" /><span>Verbindungstyp im EAM</span><span aria-hidden="true" /></div>
+                {settings.relationMappings.map((mapping, index) => (
+                  <div className="int-map-row" key={index}>
+                    <input className="int-input" aria-label={meta.relationAria} list="sn-relations" value={mapping.relationType} placeholder={meta.relationPlaceholder} disabled={locked}
+                      onChange={(event) => updateSettings({ relationMappings: settings.relationMappings.map((item, i) => (i === index ? { ...item, relationType: event.target.value } : item)) })} />
+                    <ArrowRight size={16} className="int-map-arrow" aria-hidden="true" />
+                    <select className="int-input" aria-label="Verbindungstyp" value={mapping.connectionTypeId} disabled={locked}
+                      onChange={(event) => updateSettings({ relationMappings: settings.relationMappings.map((item, i) => (i === index ? { ...item, connectionTypeId: event.target.value } : item)) })}>
                       {!sidebarState.connectionTypes.some((type) => type.id === mapping.connectionTypeId) && <option value={mapping.connectionTypeId}>– bitte wählen –</option>}
                       {sidebarState.connectionTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
                     </select>
-                  </td>
-                  <td><button type="button" className="integrations-remove" aria-label={`${mapping.relationType || "Zeile"} entfernen`} onClick={() => updateSettings({ relationMappings: settings.relationMappings.filter((_, i) => i !== index) })}><Trash2 size={14} /></button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!readOnly && <button type="button" className="integrations-add" onClick={() => updateSettings({ relationMappings: [...settings.relationMappings, { relationType: "", connectionTypeId: sidebarState.connectionTypes[0]?.id ?? "" }] })}><Plus size={14} /> Beziehungstyp</button>}
-
-          <div className="integrations-row">
-            <label>Filter (Encoded Query, optional)
-              <input value={settings.filter} placeholder="z. B. operational_status=1" onChange={(event) => updateSettings({ filter: event.target.value })} />
-            </label>
-            <label>Höchstens CIs
-              <input type="number" min={1} max={5000} value={settings.maxItems} onChange={(event) => updateSettings({ maxItems: Number(event.target.value) })} />
-            </label>
-          </div>
-          <label className="integrations-check">
-            <input type="checkbox" checked={settings.autoSync} onChange={(event) => updateSettings({ autoSync: event.target.checked })} />
-            <span>Täglich automatisch abgleichen <span className="muted">– übernimmt nur gültige Einträge, entfernt nie etwas, steht im Protokoll als „ServiceNow-Abgleich (automatisch)“</span></span>
-          </label>
-          <datalist id="sn-classes">{CLASS_SUGGESTIONS.map((item) => <option key={item} value={item} />)}</datalist>
-          <datalist id="sn-relations">{RELATION_SUGGESTIONS.map((item) => <option key={item} value={item} />)}</datalist>
-        </fieldset>
-      </div>
-
-      {canManage && (
-        <div className="integrations-actions integrations-save">
-          <button type="button" className="catalog-primary" onClick={() => void save()} disabled={!dirty || missingPassword || busy !== ""}>
-            {busy === "save" ? "Speichere…" : "Einstellungen speichern"}
-          </button>
-          {dirty && <button type="button" onClick={() => apply(config)} disabled={busy !== ""}>Verwerfen</button>}
-          {dirty && missingPassword && <span className="muted">Bei neuer Adresse, neuer Anmeldeart oder neuem Benutzer bitte das {secretLabel} eingeben.</span>}
-        </div>
-      )}
-
-      <section className="integrations-card integrations-sync" aria-label="Abgleich">
-        <div className="um-section-head">
-          <h3>Abgleich</h3>
-          {config.canSync && (
-            <button type="button" onClick={() => void loadPreview()} disabled={!canPreview}>
-              <RefreshCw size={14} /> {busy === "preview" ? "Lese ServiceNow…" : preview ? "Vorschau neu laden" : "Vorschau laden"}
-            </button>
-          )}
-        </div>
-        {!config.canSync && <p className="muted">Für den Abgleich ist das Recht „Excel/CSV-Import ausführen“ nötig.</p>}
-        {config.canSync && !config.configured && <p className="muted">Zuerst den Zugang einrichten und speichern.</p>}
-        {config.canSync && config.configured && dirty && <p className="muted">Erst die geänderten Einstellungen speichern.</p>}
-        {config.canSync && config.configured && !dirty && !preview && busy !== "preview" && (
-          <p className="muted">Die Vorschau zeigt, was neu angelegt oder geändert würde. Übernommen wird erst nach Bestätigung.</p>
-        )}
-
-        {preview && (
-          <>
-            <p className="integrations-meta">In ServiceNow gelesen: {preview.source.items} CIs, {preview.source.relations} Beziehungen.</p>
-            {preview.warnings.length > 0 && (
-              <div className="import-warning-box"><TriangleAlert size={14} /><ul>{preview.warnings.map((item) => <li key={item}>{item}</li>)}</ul></div>
-            )}
-            {preview.fileErrors.map((item) => <div key={item} className="error-banner">{item}</div>)}
-            <ImportPlanPreview preview={preview} statusFilter={statusFilter} onStatusFilter={setStatusFilter} sheetLabels={SHEET_LABELS} showRowNumbers={false} />
-            {!preview.canCommit && !preview.canCommitValidOnly && preview.errorCount === 0 && preview.removals.length === 0 && !result && (
-              <p className="import-note"><CheckCircle2 size={14} /> Alles aktuell: Das Modell entspricht dem Stand in ServiceNow.</p>
-            )}
-            {(preview.removals.length > 0 || preview.removalBlockedReason) && (
-              <div className="integrations-removals">
-                <h4>Nicht mehr in ServiceNow ({preview.removals.length})</h4>
-                <p className="muted">Gelöscht, ausgefiltert oder Klasse nicht mehr zugeordnet. Diese Einträge bleiben im EAM, außer du entfernst sie hier bewusst.</p>
-                {preview.removalBlockedReason && <p className="import-error">{preview.removalBlockedReason}</p>}
-                {preview.removals.length > 0 && (
-                  <ul>
-                    {preview.removals.slice(0, 200).map((item) => (
-                      <li key={item.id}>
-                        <span className="import-chip">{item.kind === "component" ? "Komponente" : "Verbindung"}</span> {item.label}
-                        {item.attachedConnections > 0 && <span className="muted"> – mit {item.attachedConnections} Verbindung{item.attachedConnections === 1 ? "" : "en"}</span>}
-                        {item.error && <span className="import-error"> – {item.error}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {preview.removableCount > 0 && !result && (
-                  <label className="import-skip">
-                    <input type="checkbox" checked={removeMissing} onChange={(event) => setRemoveMissing(event.target.checked)} />
-                    Diese {preview.removableCount} Einträge aus dem EAM entfernen (auch aus Diagrammen; angehängte Verbindungen werden mit entfernt)
-                  </label>
-                )}
-              </div>
-            )}
-            {preview.canCommitValidOnly && !result && (
-              <label className="import-skip">
-                <input type="checkbox" checked={skipInvalid} onChange={(event) => setSkipInvalid(event.target.checked)} />
-                Fehlerhafte Einträge überspringen und nur die {preview.applicableRows} gültigen übernehmen
-              </label>
-            )}
-            {result && (
-              <p className="import-success" role="status"><CheckCircle2 size={16} /> {result.applied ? `Abgleich übernommen: ${describeImportResult(result).replace("Zeilen", "Einträge").replace(/\.$/, "")}${result.removed > 0 ? `, ${result.removed} entfernt` : ""}.` : "Es gab nichts zu übernehmen."}</p>
-            )}
-            {!result && (preview.canCommit || preview.canCommitValidOnly || preview.removableCount > 0) && (
-              <div className="integrations-actions">
-                <button type="button" className="catalog-primary" onClick={() => void commit()} disabled={!canCommit}>
-                  {busy === "commit" ? "Übernehme…" : `Übernehmen (${commitCount})`}
+                    <button type="button" className="int-icon-btn" title="Zeile entfernen" aria-label={`${mapping.relationType || "Zeile"} entfernen`} disabled={locked}
+                      onClick={() => updateSettings({ relationMappings: settings.relationMappings.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
+                  </div>
+                ))}
+                <button type="button" className="int-add-btn" disabled={locked}
+                  onClick={() => updateSettings({ relationMappings: [...settings.relationMappings, { relationType: "", connectionTypeId: sidebarState.connectionTypes[0]?.id ?? "" }] })}>
+                  <Plus size={14} /> {meta.addRelation}
                 </button>
+              </div>
+
+              <div className="int-map-group">
+                <div className="int-map-head"><span>{meta.fieldColumn}</span><span aria-hidden="true" /><span>Eigenschaft im EAM</span><span aria-hidden="true" /></div>
+                {settings.fieldMappings.map((mapping, index) => (
+                  <div className="int-map-row" key={index}>
+                    <input className="int-input" aria-label={meta.fieldAria} list="sn-fields" value={mapping.field} placeholder={meta.fieldPlaceholder} disabled={locked}
+                      onChange={(event) => updateSettings({ fieldMappings: settings.fieldMappings.map((item, i) => (i === index ? { ...item, field: event.target.value } : item)) })} />
+                    <ArrowRight size={16} className="int-map-arrow" aria-hidden="true" />
+                    <select className="int-input" aria-label="Eigenschaft im EAM" value={mapping.property} disabled={locked}
+                      onChange={(event) => updateSettings({ fieldMappings: settings.fieldMappings.map((item, i) => (i === index ? { ...item, property: event.target.value } : item)) })}>
+                      {!propertyOptions.some((option) => option.key === mapping.property) && <option value={mapping.property}>– bitte wählen –</option>}
+                      {propertyOptions.map((option) => <option key={option.key} value={option.key}>{option.key} ({option.types.join(", ")})</option>)}
+                    </select>
+                    <button type="button" className="int-icon-btn" title="Zeile entfernen" aria-label={`${mapping.field || "Zeile"} entfernen`} disabled={locked}
+                      onClick={() => updateSettings({ fieldMappings: settings.fieldMappings.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
+                  </div>
+                ))}
+                {propertyOptions.length === 0
+                  ? <p className="int-help">Die zugeordneten Komponententypen haben keine Eigenschaften. Eigenschaften legst du im Metamodell an.</p>
+                  : (
+                    <button type="button" className="int-add-btn" disabled={locked}
+                      onClick={() => updateSettings({ fieldMappings: [...settings.fieldMappings, { field: "", property: propertyOptions.find((option) => !settings.fieldMappings.some((item) => item.property === option.key))?.key ?? "" }] })}>
+                      <Plus size={14} /> {meta.addField}
+                    </button>
+                  )}
+                <p className="int-help">Gilt für jeden zugeordneten Typ mit dieser Eigenschaft. Referenzen wie owned_by kommen als Name. Zugeordnete Eigenschaften sind im EAM schreibgeschützt.</p>
+              </div>
+
+              <div className="int-options">
+                <label className="int-field">
+                  <span className="int-label">{meta.filterLabel}</span>
+                  <input className="int-input" value={settings.filter} placeholder={meta.filterPlaceholder} disabled={locked} aria-describedby="sn-filter-help"
+                    onChange={(event) => updateSettings({ filter: event.target.value })} />
+                  <small id="sn-filter-help" className="int-help">{meta.filterHelp}</small>
+                </label>
+                <label className="int-field">
+                  <span className="int-label">Höchstens {meta.itemsWord}</span>
+                  <input className="int-input" type="number" min={1} max={5000} value={settings.maxItems} disabled={locked}
+                    onChange={(event) => updateSettings({ maxItems: Number(event.target.value) })} />
+                  <small className="int-help">1 bis 5000 je Abgleich</small>
+                </label>
+              </div>
+              <label className="int-toggle">
+                <input type="checkbox" checked={settings.autoSync} disabled={locked} onChange={(event) => updateSettings({ autoSync: event.target.checked })} />
+                <span>
+                  <strong>Täglich automatisch abgleichen</strong>
+                  <small>Übernimmt nur gültige Einträge und entfernt nie etwas. Im Protokoll steht „{meta.compound}-Abgleich (automatisch)“.</small>
+                </span>
+              </label>
+              <datalist id="sn-classes">{meta.classSuggestions.map((item) => <option key={item} value={item} />)}</datalist>
+              <datalist id="sn-fields">{meta.fieldSuggestions.map((item) => <option key={item} value={item} />)}</datalist>
+              <datalist id="sn-relations">{meta.relationSuggestions.map((item) => <option key={item} value={item} />)}</datalist>
+            </StepCard>
+
+            {(dirty || saveNotice) && (
+              <div className={`int-savebar${dirty ? " int-savebar--dirty" : ""}`}>
+                {dirty ? (
+                  <span className="int-savebar-text">
+                    <strong>Ungespeicherte Änderungen</strong>
+                    {missingPassword && <small>Bei neuer Adresse, neuer Anmeldeart oder neuem Benutzer bitte {secret.accusative} eingeben.</small>}
+                  </span>
+                ) : <span />}
+                <InlineNotice notice={saveNotice} />
+                {dirty && (
+                  <div className="int-savebar-actions">
+                    <button type="button" className="int-btn" onClick={() => { apply(config); setSaveNotice(null); }} disabled={locked}>Verwerfen</button>
+                    <button type="button" className="int-btn int-btn--primary" onClick={() => void save()} disabled={missingPassword || locked}>
+                      {busy === "save" ? "Speichere…" : "Einstellungen speichern"}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </>
+        ) : (
+          <section className="int-card" aria-label="Einstellungen">
+            <header className="int-card-head">
+              <div>
+                <h3>Verbindung &amp; Zuordnung</h3>
+                <p className="int-sub">Den Zugang richtet eine Person mit dem Recht „Integrationen verwalten“ ein.</p>
+              </div>
+            </header>
+            <div className="int-card-body">
+              {config.configured ? (
+                <div className="int-readonly">
+                  <div>
+                    <h4>{meta.classHeading}</h4>
+                    <ul>{settings.classMappings.map((item) => <li key={item.className}><code>{item.className}</code> <ArrowRight size={13} aria-hidden="true" /> {typeName(item.componentTypeId)}</li>)}</ul>
+                  </div>
+                  <div>
+                    <h4>{meta.relationHeading}</h4>
+                    <ul>{settings.relationMappings.length === 0 ? <li className="muted">keine</li> : settings.relationMappings.map((item) => <li key={item.relationType}><code>{item.relationType}</code> <ArrowRight size={13} aria-hidden="true" /> {connectionName(item.connectionTypeId)}</li>)}</ul>
+                  </div>
+                  {settings.fieldMappings.length > 0 && (
+                    <div>
+                      <h4>Felder</h4>
+                      <ul>{settings.fieldMappings.map((item) => <li key={item.property}><code>{item.field}</code> <ArrowRight size={13} aria-hidden="true" /> {item.property}</li>)}</ul>
+                    </div>
+                  )}
+                  {settings.filter && <p className="int-help">Filter: <code>{settings.filter}</code></p>}
+                </div>
+              ) : <p className="muted">Noch nicht eingerichtet.</p>}
+            </div>
+          </section>
         )}
-      </section>
+
+        <StepCard step={canManage ? 3 : 2} title="Abgleich" label="Abgleich"
+          hint={config.canSync ? "Erst Vorschau ansehen, dann bewusst übernehmen. Ohne Bestätigung ändert sich nichts." : "Für den Abgleich ist das Recht „Excel/CSV-Import ausführen“ nötig."}>
+          {config.canSync && (
+            <div className="int-sync-bar">
+              <button type="button" className="int-btn int-btn--primary" onClick={() => void loadPreview()} disabled={!canPreview}>
+                <RefreshCw size={15} className={busy === "preview" ? "int-spin" : undefined} />
+                {busy === "preview" ? `Lese ${meta.label}…` : preview ? "Vorschau neu laden" : "Vorschau laden"}
+              </button>
+              {!config.configured && <span className="int-help">Zuerst die Verbindung einrichten und speichern.</span>}
+              {config.configured && dirty && <span className="int-help">Erst die geänderten Einstellungen speichern.</span>}
+              {preview && <span className="int-help">In {meta.label} gelesen: {preview.source.items} {meta.itemsWord}, {preview.source.relations} Beziehungen.</span>}
+            </div>
+          )}
+          <InlineNotice notice={syncNotice} />
+
+          {preview && (
+            <div className="int-preview">
+              {preview.warnings.length > 0 && (
+                <div className="int-alert"><TriangleAlert size={16} aria-hidden="true" /><ul>{preview.warnings.map((item) => <li key={item}>{item}</li>)}</ul></div>
+              )}
+              {preview.fileErrors.map((item) => <div key={item} className="error-banner">{item}</div>)}
+              {upToDate && !result && (
+                <p className="int-uptodate"><CheckCircle2 size={18} aria-hidden="true" /> Alles aktuell: Das Modell entspricht dem Stand in {meta.label}.</p>
+              )}
+              {upToDate && !result && preview.errorCount > 0 && (
+                <p className="int-help">
+                  {preview.errorCount === 1 ? "1 Eintrag passt" : `${preview.errorCount} Einträge passen`} nicht zum Metamodell und {preview.errorCount === 1 ? "wird" : "werden"} bei jedem Abgleich übersprungen.
+                  Abhilfe: Zuordnung oder Metamodell anpassen.
+                </p>
+              )}
+              {(!upToDate || result || preview.errorCount > 0) && (
+                <ImportPlanPreview preview={preview} statusFilter={statusFilter} onStatusFilter={setStatusFilter} sheetLabels={SHEET_LABELS} showRowNumbers={false} />
+              )}
+
+              {(preview.removals.length > 0 || preview.removalBlockedReason) && (
+                <div className="int-removals">
+                  <h4><TriangleAlert size={15} aria-hidden="true" /> Nicht mehr in {meta.label} ({preview.removals.length})</h4>
+                  <p>Gelöscht, ausgefiltert oder Klasse nicht mehr zugeordnet. Diese Einträge bleiben im EAM, außer du entfernst sie hier bewusst.</p>
+                  {preview.removalBlockedReason && <p className="import-error">{preview.removalBlockedReason}</p>}
+                  {preview.removals.length > 0 && (
+                    <ul>
+                      {preview.removals.slice(0, 200).map((item) => (
+                        <li key={item.id}>
+                          <span className="import-chip">{item.kind === "component" ? "Komponente" : "Verbindung"}</span>
+                          <span>{item.label}</span>
+                          {item.attachedConnections > 0 && <span className="muted">mit {item.attachedConnections} Verbindung{item.attachedConnections === 1 ? "" : "en"}</span>}
+                          {item.error && <span className="import-error">{item.error}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {preview.removableCount > 0 && !result && (
+                    <label className="int-check">
+                      <input type="checkbox" checked={removeMissing} onChange={(event) => setRemoveMissing(event.target.checked)} />
+                      <span>Diese {preview.removableCount} Einträge aus dem EAM entfernen (auch aus Diagrammen; angehängte Verbindungen werden mit entfernt)</span>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {preview.canCommitValidOnly && !result && (
+                <label className="int-check">
+                  <input type="checkbox" checked={skipInvalid} onChange={(event) => setSkipInvalid(event.target.checked)} />
+                  <span>Fehlerhafte Einträge überspringen und nur die {preview.applicableRows} gültigen übernehmen</span>
+                </label>
+              )}
+              {result && (
+                <p className="int-inline-notice int-inline-notice--ok" role="status">
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  <span>{result.applied ? `Abgleich übernommen: ${describeImportResult(result).replace("Zeilen", "Einträge").replace(/\.$/, "")}${result.removed > 0 ? `, ${result.removed} entfernt` : ""}.` : "Es gab nichts zu übernehmen."}</span>
+                </p>
+              )}
+              {!result && (preview.canCommit || preview.canCommitValidOnly || preview.removableCount > 0) && (
+                <div className="int-commit-bar">
+                  <span className="int-help">{commitCount === 0 ? "Wähle oben, was übernommen werden soll." : `${commitCount} Änderung${commitCount === 1 ? "" : "en"} werden ins Modell übernommen.`}</span>
+                  <button type="button" className="int-btn int-btn--primary" onClick={() => void commit()} disabled={!canCommit}>
+                    {busy === "commit" ? "Übernehme…" : `Übernehmen (${commitCount})`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </StepCard>
+
+        {config.syncHistory.length > 0 && <SyncHistory entries={config.syncHistory} />}
+      </div>
     </section>
+  );
+}
+
+/** Integrationsseite mit Umschalter zwischen den angebundenen Quellsystemen. */
+export function IntegrationsArea({ sidebarState, onModelChanged }: Omit<Props, "kind" | "switcher">) {
+  const [kind, setKind] = useState<IntegrationKind>("servicenow");
+  const switcher = (
+    <nav className="int-provider-switch" aria-label="Quellsystem">
+      {INTEGRATION_KINDS.map((item) => (
+        <ProviderTab key={item} kind={item} active={item === kind} onSelect={() => setKind(item)} />
+      ))}
+    </nav>
+  );
+  return <IntegrationsView key={kind} kind={kind} switcher={switcher} sidebarState={sidebarState} onModelChanged={onModelChanged} />;
+}
+
+function ProviderTab({ kind, active, onSelect }: { kind: IntegrationKind; active: boolean; onSelect: () => void }) {
+  const info = useIntegrationInfo(kind);
+  const failed = !!info?.lastSyncSummary?.error;
+  return (
+    <button type="button" className={active ? "active" : undefined} aria-pressed={active} onClick={onSelect}>
+      {PROVIDERS[kind].label}
+      {info?.configured && <span className="int-provider-state" aria-label="eingerichtet" role="img" />}
+      {failed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
+    </button>
   );
 }

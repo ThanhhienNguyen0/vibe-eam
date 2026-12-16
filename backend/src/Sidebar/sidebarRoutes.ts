@@ -8,6 +8,9 @@ import { catalogColumnKeys } from "../catalog/catalogModel.js";
 import { parseFolderTree } from "./folderTree.js";
 import { connectionsInvalidAfterTypeChange, validateConnectionInstance, validateDiagram } from "./metamodelRules.js";
 import { checkElementName } from "./nameRules.js";
+import { lockedComponentFields, lockedConnectionFields, managedPropertiesByType } from "../integrations/ownership.js";
+import { integrationKindOf } from "../integrations/mapping.js";
+import { INTEGRATION_KINDS, type IntegrationKind } from "../integrations/provider.js";
 import { OptimisticLockError, ResourceNotFoundError } from "../persistence/databaseSidebarRepository.js";
 import {
   duplicateAuditEvent,
@@ -643,6 +646,21 @@ router.post("/components", async (req, res, next) => {
   }
 });
 
+const SOURCE_LABELS: Record<IntegrationKind, string> = { servicenow: "ServiceNow", "jira-assets": "Jira Assets" };
+function sourceKindOf(externalId: string | undefined): IntegrationKind | undefined {
+  const kind = integrationKindOf(externalId);
+  return (INTEGRATION_KINDS as readonly string[]).includes(kind ?? "") ? kind as IntegrationKind : undefined;
+}
+
+function managedError(label: string, fields: string[], kind: IntegrationKind) {
+  return {
+    error: `„${label}“ wird in ${SOURCE_LABELS[kind]} gepflegt. ${fields.join(", ")} ${fields.length === 1 ? "kann" : "können"} nur dort geändert werden.`,
+    code: "MANAGED_BY_SOURCE_SYSTEM",
+    source: kind,
+    fields
+  };
+}
+
 router.patch("/components/:id", async (req, res, next) => {
   try {
     const version = expectedVersion(req.header("if-match"));
@@ -655,6 +673,13 @@ router.patch("/components/:id", async (req, res, next) => {
     await requireTypedRight("component", "update", existing.componentTypeId);
     if (typeof patch.componentTypeId === "string" && patch.componentTypeId !== existing.componentTypeId) {
       await requireTypedRight("component", "update", patch.componentTypeId);
+    }
+    // #157: Was aus einem Quellsystem kommt, wird dort gepflegt – sonst überschreibt der nächste Abgleich die Änderung.
+    const sourceKind = sourceKindOf(existing.externalId);
+    if (sourceKind) {
+      const managed = await managedPropertiesByType(await readSidebarState(), sourceKind);
+      const locked = managed ? lockedComponentFields(existing, patch, managed) : [];
+      if (locked.length > 0) return res.status(409).json(managedError(existing.name, locked, sourceKind));
     }
     // #108: the server checks the name too, so no client can store an empty name or an unconfirmed placeholder.
     if ("name" in patch) {
@@ -780,6 +805,11 @@ router.patch("/connections/:id", async (req, res, next) => {
     await requireTypedRight("connection", "update", existing.connectionTypeId);
     if (typeof patch.connectionTypeId === "string" && patch.connectionTypeId !== existing.connectionTypeId) {
       await requireTypedRight("connection", "update", patch.connectionTypeId);
+    }
+    const connectionSource = sourceKindOf(existing.externalId);
+    if (connectionSource && await managedPropertiesByType(state, connectionSource)) {
+      const locked = lockedConnectionFields(existing, patch);
+      if (locked.length > 0) return res.status(409).json(managedError(existing.name || "Verbindung", locked, connectionSource));
     }
     if ("externalId" in patch) {
       const external = parseExternalId(patch.externalId);

@@ -68,7 +68,7 @@ export function matrixGroups(
         { key: "model", label: "Ganzes Modell oder Metamodell importieren (ersetzt Daten)", resource: "model", actions: ["import"] },
         { key: "audit", label: "Protokoll lesen", resource: "audit", actions: ["read"] },
         { key: "users", label: "Nutzer & Rollen verwalten", resource: "users", actions: ["manage"] },
-        { key: "integration", label: "Integrationen verwalten (z. B. ServiceNow-Zugang)", resource: "integration", actions: ["manage"] }
+        { key: "integration", label: "Integrationen verwalten (z. B. Zugang zu ServiceNow oder Jira Assets)", resource: "integration", actions: ["manage"] }
       ]
     }
   ];

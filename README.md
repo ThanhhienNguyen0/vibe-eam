@@ -116,7 +116,7 @@ Beitrags-/Reviewablauf: [CONTRIBUTING.md](CONTRIBUTING.md). REQ-30-Prüfnachweis
 - `GET /api/sidebar/model/export` (vollständiges aktuelles JSON-Modell, `schemaVersion: 1`)
 - `POST /api/sidebar/model/import` (Admin-only Replace-Import)
 
-**ServiceNow-CMDB (#157):** Anwendungen, Server, Datenbanken und ihre Abhängigkeiten lassen sich unter *Integrationen* aus ServiceNow übernehmen (nur lesend, mit Vorschau). Einrichtung und Sicherheit: [docs/SERVICENOW_INTEGRATION.md](docs/SERVICENOW_INTEGRATION.md).
+**ServiceNow-CMDB (#157):** Anwendungen, Server, Datenbanken und ihre Abhängigkeiten lassen sich unter *Integrationen* aus ServiceNow übernehmen (nur lesend, mit Vorschau). Einrichtung und Sicherheit: [docs/SERVICENOW_INTEGRATION.md](docs/SERVICENOW_INTEGRATION.md). Genauso angebunden ist Jira Service Management Assets: [docs/JIRA_ASSETS_INTEGRATION.md](docs/JIRA_ASSETS_INTEGRATION.md).
 
 Der vollständige aktuelle JSON-Vertrag umfasst Metamodell/Regeln/Viewpoints, Instanzen, Relationen, Diagrammmitgliedschaften/Positionen und Kataloge. Benutzer, Secrets und Auditverlauf sind ausgeschlossen. Format, Rollen, portable IDs und Fehlerverhalten: [docs/REQ-33_JSON_MODEL_TRANSFER.md](docs/REQ-33_JSON_MODEL_TRANSFER.md).
 

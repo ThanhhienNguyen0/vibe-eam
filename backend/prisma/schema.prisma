@@ -389,6 +389,8 @@ model IntegrationConnection {
   settings        Json      @default("{}") @db.JsonB
   lastSyncAt      DateTime?
   lastSyncSummary Json?     @db.JsonB
+  /// Die letzten Abgleiche (neueste zuerst, höchstens 20).
+  syncHistory     Json      @default("[]") @db.JsonB
   version         Int       @default(1)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt

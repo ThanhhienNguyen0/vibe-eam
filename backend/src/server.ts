@@ -10,7 +10,7 @@ import modelTransferRouter from "./modelTransfer/modelTransferRoutes.js";
 import { createAuthRouter } from "./auth/authRoutes.js";
 import { createIntegrationRouter } from "./integrations/integrationRoutes.js";
 import { createSecretBox, integrationSecret } from "./integrations/secretBox.js";
-import { startAutoSyncScheduler } from "./integrations/servicenow/servicenowSync.js";
+import { startAutoSyncScheduler } from "./integrations/sync.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { AuthService, AuthHttpError, requireJwtSecret } from "./auth/authService.js";
 import { apiSecurity } from "./auth/routePolicies.js";
@@ -236,7 +236,7 @@ export function startServer(environment: NodeJS.ProcessEnv = process.env): void 
   const port = Number(environment.PORT ?? 4000);
   requireDatabaseConfiguration(environment);
   const jwtSecret = requireJwtSecret(environment);
-  // #157: täglicher ServiceNow-Abgleich für Firmen, die ihn eingeschaltet haben.
+  // #157: täglicher Abgleich (ServiceNow, Jira Assets) für Firmen, die ihn eingeschaltet haben.
   startAutoSyncScheduler({ box: createSecretBox(integrationSecret(jwtSecret, environment)) });
   createApp({ jwtSecret }).listen(port, () => {
     console.log(`EAM backend listening on http://localhost:${port}`);

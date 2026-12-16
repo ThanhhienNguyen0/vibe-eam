@@ -1,22 +1,24 @@
-import { can, deniedText, grantSet, roleLabel } from "../../auth/policy.js";
-import { countErrors, planImport, type ImportPlan } from "../../importExport/importPlan.js";
-import { deniedForCurrentPrincipal } from "../../importExport/importAccess.js";
-import { readSidebarState, writeSidebarState } from "../../Sidebar/sidebarStore.js";
-import { currentPrincipal, runWithPrincipal } from "../../tenant.js";
-import { listConnectionsForScheduler, readIntegration, recordSync } from "../integrationStore.js";
-import type { SecretBox } from "../secretBox.js";
-import { ServiceNowClient, type FetchLike } from "./servicenowClient.js";
-import { IntegrationInputError, readStoredSettings } from "./servicenowConfig.js";
-import { snapshotHash, snapshotToImportFile } from "./servicenowMapping.js";
-import { planRemovals, type RemovalPlan } from "./servicenowRemovals.js";
+import { can, deniedText, grantSet, roleLabel } from "../auth/policy.js";
+import { countErrors, planImport, type ImportPlan } from "../importExport/importPlan.js";
+import { deniedForCurrentPrincipal } from "../importExport/importAccess.js";
+import { readSidebarState, writeSidebarState } from "../Sidebar/sidebarStore.js";
+import { currentPrincipal, runWithPrincipal } from "../tenant.js";
+import { listConnectionsForScheduler, readIntegration, recordSync } from "./integrationStore.js";
+import type { SecretBox } from "./secretBox.js";
+import { IntegrationInputError, INTEGRATION_KINDS, compoundLabel, type FetchLike, type IntegrationKind, type IntegrationProvider } from "./provider.js";
+import { PROVIDERS } from "./providers.js";
+import { readStoredSettings } from "./settings.js";
+import { snapshotHash, snapshotToImportFile } from "./mapping.js";
+import { planRemovals, type RemovalPlan } from "./removals.js";
 
 /**
- * Abgleich ServiceNow → EAM (#157), gemeinsam für die Oberfläche (Vorschau/Übernahme) und den
+ * Abgleich Quellsystem → EAM (#157), gemeinsam für die Oberfläche (Vorschau/Übernahme) und den
  * täglichen automatischen Abgleich. Liest immer frisch und plant gegen den aktuellen Stand.
  */
 export interface SyncDeps { box: SecretBox; fetchImpl?: FetchLike }
 
 export interface SyncPlan {
+  provider: IntegrationProvider;
   result: ImportPlan;
   removal: RemovalPlan;
   description: ReturnType<typeof describe>;
@@ -55,21 +57,24 @@ function removalDenied(state: Awaited<ReturnType<typeof readSidebarState>>) {
   };
 }
 
-export async function planSync(deps: SyncDeps): Promise<SyncPlan> {
-  const stored = await readIntegration("servicenow");
+export async function planSync(deps: SyncDeps, kind: IntegrationKind = "servicenow"): Promise<SyncPlan> {
+  const provider = PROVIDERS[kind];
+  const stored = await readIntegration(kind);
   if (!stored?.secretCipher) {
-    throw new IntegrationInputError("ServiceNow ist noch nicht eingerichtet. Eine Person mit dem Recht „Integrationen verwalten“ muss den Zugang hinterlegen.", 409);
+    throw new IntegrationInputError(`${provider.label} ist noch nicht eingerichtet. Eine Person mit dem Recht „Integrationen verwalten“ muss den Zugang hinterlegen.`, 409);
   }
   const settings = readStoredSettings(stored.settings);
-  const client = new ServiceNowClient({
+  const client = provider.createClient({
     instanceUrl: stored.instanceUrl, username: stored.username, password: deps.box.open(stored.secretCipher), authMode: settings.authMode
   }, deps.fetchImpl);
   const snapshot = await client.snapshot(settings);
-  const file = snapshotToImportFile(snapshot, settings);
   const state = await readSidebarState();
+  const propertyKeys = new Map(state.componentTypes.map((type) => [type.id, new Set(type.customPropertyKeys ?? [])]));
+  const file = snapshotToImportFile(snapshot, settings, propertyKeys, provider.externalPrefix);
   const result = planImport(state, file, { denied: deniedForCurrentPrincipal(state) });
-  const removal = planRemovals(result.nextState, snapshot, removalDenied(state));
+  const removal = planRemovals(result.nextState, snapshot, removalDenied(state), provider);
   return {
+    provider,
     result,
     removal,
     description: describe(stored.instanceUrl, state.dataRevision ?? 0, snapshotHash(file), result, removal,
@@ -81,7 +86,7 @@ export interface SyncOutcome { created: number; changed: number; skipped: number
 
 /** Übernimmt einen geplanten Abgleich. Fehlerhafte Einträge werden nie übernommen; Entfernen nur mit `removeMissing`. */
 export async function applySync(plan: SyncPlan, options: { removeMissing: boolean; automatic: boolean }): Promise<SyncOutcome> {
-  const { result, removal, description } = plan;
+  const { provider, result, removal, description } = plan;
   const { elements, relations } = result.summary;
   const remove = options.removeMissing && !removal.blockedReason;
   const removedComponents = remove ? removal.removals.filter((item) => item.kind === "component" && !item.error) : [];
@@ -100,9 +105,9 @@ export async function applySync(plan: SyncPlan, options: { removeMissing: boolea
     if (removed > 0) parts.push(`${removed} entfernt`);
     if (outcome.skipped > 0) parts.push(`${outcome.skipped} fehlerhafte übersprungen`);
     await writeSidebarState(remove ? removal.nextState : result.nextState, {
-      action: "import.servicenow",
+      action: `import.${provider.kind}`,
       entityType: "model",
-      summary: `ServiceNow-Abgleich${options.automatic ? " (automatisch)" : ""} (${description.instanceUrl}): ${parts.join(", ")}.`,
+      summary: `${compoundLabel(provider)}-Abgleich${options.automatic ? " (automatisch)" : ""} (${description.instanceUrl}): ${parts.join(", ")}.`,
       details: {
         instanceUrl: description.instanceUrl,
         automatic: options.automatic,
@@ -115,7 +120,7 @@ export async function applySync(plan: SyncPlan, options: { removeMissing: boolea
       }
     });
   }
-  await recordSync("servicenow", { ...outcome, automatic: options.automatic, elements, relations });
+  await recordSync(provider.kind, { ...outcome, automatic: options.automatic, elements, relations });
   return outcome;
 }
 
@@ -123,7 +128,8 @@ export async function applySync(plan: SyncPlan, options: { removeMissing: boolea
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
-export const AUTO_SYNC_ACTOR = "ServiceNow-Abgleich (automatisch)";
+export const autoSyncActor = (provider: Pick<IntegrationProvider, "label">) => `${compoundLabel(provider)}-Abgleich (automatisch)`;
+export const AUTO_SYNC_ACTOR = autoSyncActor({ label: "ServiceNow" });
 
 /** Fällig, wenn eingeschaltet, der letzte Erfolg über 24 h her ist und der letzte Versuch über eine Stunde. */
 export function isAutoSyncDue(connection: { settings: unknown; lastSyncAt: Date | null; lastSyncSummary: unknown }, now = Date.now()): boolean {
@@ -140,25 +146,29 @@ export function isAutoSyncDue(connection: { settings: unknown; lastSyncAt: Date 
  */
 export async function runDueAutoSyncs(deps: SyncDeps, now = Date.now()): Promise<number> {
   let ran = 0;
-  for (const connection of await listConnectionsForScheduler("servicenow")) {
-    if (!isAutoSyncDue(connection, now)) continue;
-    ran += 1;
-    const principal = {
-      userId: "",
-      companyId: connection.companyId,
-      role: "system",
-      roleName: AUTO_SYNC_ACTOR,
-      grants: grantSet(["component:create:*", "component:update:*", "connection:create:*", "connection:update:*"]),
-      systemActor: AUTO_SYNC_ACTOR
-    };
-    await runWithPrincipal(principal, async () => {
-      try {
-        await applySync(await planSync(deps), { removeMissing: false, automatic: true });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unbekannter Fehler.";
-        await recordSync("servicenow", { automatic: true, error: message.slice(0, 300) }, false).catch(() => undefined);
-      }
-    });
+  for (const kind of INTEGRATION_KINDS) {
+    const provider = PROVIDERS[kind];
+    const actor = autoSyncActor(provider);
+    for (const connection of await listConnectionsForScheduler(kind)) {
+      if (!isAutoSyncDue(connection, now)) continue;
+      ran += 1;
+      const principal = {
+        userId: "",
+        companyId: connection.companyId,
+        role: "system",
+        roleName: actor,
+        grants: grantSet(["component:create:*", "component:update:*", "connection:create:*", "connection:update:*"]),
+        systemActor: actor
+      };
+      await runWithPrincipal(principal, async () => {
+        try {
+          await applySync(await planSync(deps, kind), { removeMissing: false, automatic: true });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unbekannter Fehler.";
+          await recordSync(kind, { automatic: true, error: message.slice(0, 300) }, false).catch(() => undefined);
+        }
+      });
+    }
   }
   return ran;
 }
@@ -169,7 +179,7 @@ export function startAutoSyncScheduler(deps: SyncDeps, intervalMs = 15 * 60 * 10
     if (running) return;
     running = true;
     runDueAutoSyncs(deps)
-      .catch(() => console.error("ServiceNow-Zeitplaner: Durchlauf fehlgeschlagen."))
+      .catch(() => console.error("Integrations-Zeitplaner: Durchlauf fehlgeschlagen."))
       .finally(() => { running = false; });
   };
   const timer = setInterval(tick, intervalMs);

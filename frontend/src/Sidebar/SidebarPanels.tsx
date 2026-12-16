@@ -1,6 +1,6 @@
 import { createContext, useContext, useState } from "react";
 import CopyLinkButton from "../CopyLinkButton";
-import { ArrowRight, GitBranch, LayoutDashboard, Plus, Trash2, X } from "lucide-react";
+import { ArrowRight, ExternalLink, GitBranch, LayoutDashboard, Plus, Trash2, X } from "lucide-react";
 import { sidebarApi } from "./sidebarApi";
 import type { SidebarSelection } from "./Sidebar";
 import { COMPONENT_SHAPES } from "./sidebarTypes";
@@ -29,7 +29,7 @@ import type {
   SidebarState,
   Viewpoint
 } from "./sidebarTypes";
-import { isFromServiceNow } from "../integrationApi";
+import { managedProperties, sourceLink, sourceOf, useIntegrationInfo, type ProviderMeta, type ServiceNowConfig } from "../integrationApi";
 
 interface Props {
   selection: SidebarSelection | null;
@@ -1333,6 +1333,10 @@ function ComponentEditor({
   const { canReadAudit, can } = useAccess();
   /** #152: Typwechsel nur zu Typen, die die Rolle bearbeiten darf. */
   const canChangeTo = (typeId: string) => can("component", "update", typeId);
+  /** #157: Was aus einem Quellsystem (ServiceNow, Jira Assets) kommt, wird dort gepflegt (der Server lehnt Änderungen ebenfalls ab). */
+  const source = sourceOf(comp.externalId);
+  const sourceInfo = useIntegrationInfo(source?.kind);
+  const cmdbLocked = !!source && !!sourceInfo?.configured;
   const [draft, setDraft] = useState(comp);
   const [saveError, setSaveError] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify(comp);
@@ -1370,6 +1374,7 @@ function ComponentEditor({
 
   const selectedType = componentTypes.find((t) => t.id === draft.componentTypeId);
   const typeKeys = selectedType?.customPropertyKeys ?? [];
+  const lockedKeys = cmdbLocked ? managedProperties(sourceInfo, typeKeys) : [];
 
   // #110: ungespeicherte Eingaben beim Auswahlwechsel nicht stillschweigend verlieren.
   usePendingEdit(dirty ? {
@@ -1384,6 +1389,7 @@ function ComponentEditor({
         <input
           value={draft.name}
           required
+          readOnly={cmdbLocked}
           aria-invalid={nameError ? true : undefined}
           aria-describedby={nameError ? `name-error-${comp.id}` : placeholderHint ? `name-hint-${comp.id}` : undefined}
           onChange={(e) => set("name", e.target.value)}
@@ -1400,6 +1406,7 @@ function ComponentEditor({
       <label>Typ
         <select
           value={draft.componentTypeId}
+          disabled={cmdbLocked}
           aria-invalid={conflicts.length > 0 ? true : undefined}
           aria-describedby={conflicts.length > 0 ? `type-conflicts-${comp.id}` : undefined}
           onChange={(e) => set("componentTypeId", e.target.value)}
@@ -1442,18 +1449,26 @@ function ComponentEditor({
         onUseExisting={onUseExisting}
         note="Meintest du das vorhandene Element? „Vorhandenes Element verwenden“ verwirft dieses neue. Sonst bitte oben den richtigen Typ wählen."
       />
-      <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} onChange={(e) => set("externalId", e.target.value)} /></label>
-      {isFromServiceNow(draft.externalId) && (
-        <p className="source-hint" role="note"><span className="source-badge">ServiceNow</span> Stammt aus der CMDB. Name, Typ und Beschreibung werden beim nächsten Abgleich wieder aus ServiceNow übernommen.</p>
+      <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} readOnly={cmdbLocked} onChange={(e) => set("externalId", e.target.value)} /></label>
+      {source && (
+        <SourceHint
+          source={source}
+          info={sourceInfo}
+          externalId={comp.externalId}
+          locked={cmdbLocked}
+          fields={["Name", "Typ", "Beschreibung", ...lockedKeys]}
+          free="Eigene Eigenschaften, Verbindungen und Diagramme pflegst du hier."
+        />
       )}
-      <label>Beschreibung<textarea value={draft.description} onChange={(e) => set("description", e.target.value)} /></label>
+      <label>Beschreibung<textarea value={draft.description} readOnly={cmdbLocked} onChange={(e) => set("description", e.target.value)} /></label>
 
       {typeKeys.length > 0 && (
         <>
           <h3>Typ-Eigenschaften <span className="muted">({selectedType?.name})</span></h3>
           {typeKeys.map((k) => (
-            <label key={k}>{k}
-              <input value={draft.properties[k] ?? ""} onChange={(e) => set("properties", { ...draft.properties, [k]: e.target.value })} />
+            <label key={k}>
+              <span>{k}{lockedKeys.includes(k) && <span className="source-badge source-badge--inline" title={`Wird aus ${source?.label} übernommen`}>{source?.label}</span>}</span>
+              <input value={draft.properties[k] ?? ""} readOnly={lockedKeys.includes(k)} onChange={(e) => set("properties", { ...draft.properties, [k]: e.target.value })} />
             </label>
           ))}
         </>
@@ -1488,6 +1503,33 @@ function ComponentEditor({
   );
 }
 
+/** #157: Herkunft aus der CMDB, was dort gepflegt wird, und Sprung zum Datensatz im Quellsystem. */
+function SourceHint({ source, info, externalId, locked, fields, free }: {
+  source: ProviderMeta;
+  info: ServiceNowConfig | null;
+  externalId: string | undefined;
+  locked: boolean;
+  fields: string[];
+  free: string;
+}) {
+  const link = sourceLink(info?.instanceUrl, externalId);
+  return (
+    <div className="source-hint" role="note">
+      <p>
+        <span className="source-badge">{source.label}</span>{" "}
+        {locked
+          ? <>Stammt aus der CMDB und wird dort gepflegt: <strong>{fields.join(", ")}</strong>. {free}</>
+          : <>Stammt aus der CMDB. Die Schnittstelle ist derzeit nicht eingerichtet, daher ist alles frei bearbeitbar.</>}
+      </p>
+      {link && (
+        <a className="source-link" href={link} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={12} aria-hidden="true" /> In {source.label} öffnen
+        </a>
+      )}
+    </div>
+  );
+}
+
 // ── ConnectionEditor ──────────────────────────────────────────────────────────
 
 function ConnectionEditor({
@@ -1510,6 +1552,9 @@ function ConnectionEditor({
   const { canReadAudit, can } = useAccess();
   /** #152: Typwechsel nur zu Typen, die die Rolle bearbeiten darf. */
   const canChangeTo = (typeId: string) => can("connection", "update", typeId);
+  const source = sourceOf(conn.externalId);
+  const sourceInfo = useIntegrationInfo(source?.kind);
+  const cmdbLocked = !!source && !!sourceInfo?.configured;
   const [draft, setDraft] = useState<ConnectionInstance>({ ...conn, properties: conn.properties ?? {} });
   const [saveError, setSaveError] = useState("");
   const dirty = JSON.stringify(draft) !== JSON.stringify({ ...conn, properties: conn.properties ?? {} });
@@ -1535,13 +1580,13 @@ function ConnectionEditor({
     <div className="sb-form">
       <label>Name (optional)<input value={draft.name} onChange={(e) => set("name", e.target.value)} /></label>
       <label>Verbindungs-Typ
-        <select value={draft.connectionTypeId} onChange={(e) => set("connectionTypeId", e.target.value)}>
+        <select value={draft.connectionTypeId} disabled={cmdbLocked} onChange={(e) => set("connectionTypeId", e.target.value)}>
           {connectionTypes.filter((t) => t.id === conn.connectionTypeId || canChangeTo(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       </label>
       <label>Quelle
         <div className="sb-endpoint-row">
-          <select value={draft.sourceComponentId} onChange={(e) => set("sourceComponentId", e.target.value)}>
+          <select value={draft.sourceComponentId} disabled={cmdbLocked} onChange={(e) => set("sourceComponentId", e.target.value)}>
             {components.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <button
@@ -1555,7 +1600,7 @@ function ConnectionEditor({
       </label>
       <label>Ziel
         <div className="sb-endpoint-row">
-          <select value={draft.targetComponentId} onChange={(e) => set("targetComponentId", e.target.value)}>
+          <select value={draft.targetComponentId} disabled={cmdbLocked} onChange={(e) => set("targetComponentId", e.target.value)}>
             {components.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <button
@@ -1567,9 +1612,16 @@ function ConnectionEditor({
           </button>
         </div>
       </label>
-      <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} onChange={(e) => set("externalId", e.target.value)} /></label>
-      {isFromServiceNow(draft.externalId) && (
-        <p className="source-hint" role="note"><span className="source-badge">ServiceNow</span> Stammt aus der CMDB. Typ, Quelle und Ziel werden beim nächsten Abgleich wieder aus ServiceNow übernommen.</p>
+      <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} readOnly={cmdbLocked} onChange={(e) => set("externalId", e.target.value)} /></label>
+      {source && (
+        <SourceHint
+          source={source}
+          info={sourceInfo}
+          externalId={conn.externalId}
+          locked={cmdbLocked}
+          fields={["Typ", "Quelle", "Ziel"]}
+          free="Name und Beschreibung pflegst du hier."
+        />
       )}
       <label>Beschreibung<textarea value={draft.description} onChange={(e) => set("description", e.target.value)} /></label>
 

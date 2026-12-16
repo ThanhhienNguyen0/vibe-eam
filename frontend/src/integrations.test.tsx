@@ -3,14 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { AccessContext, canOpenArea, systemAccess } from "./access";
 import SidebarPanels from "./Sidebar/SidebarPanels";
 import { integrationDirty } from "./IntegrationsView";
-import { isFromServiceNow, type ServiceNowConfig } from "./integrationApi";
+import { managedProperties, sourceLink, sourceOf, type ServiceNowConfig } from "./integrationApi";
 import { SYSTEM_ROLE_GRANTS } from "../../backend/src/auth/policy";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 
-const settings: ServiceNowConfig["settings"] = { authMode: "basic", autoSync: false, classMappings: [{ className: "cmdb_ci_server", componentTypeId: "type" }], relationMappings: [], filter: "", maxItems: 1000 };
+const settings: ServiceNowConfig["settings"] = { authMode: "basic", autoSync: false, classMappings: [{ className: "cmdb_ci_server", componentTypeId: "type" }], relationMappings: [], fieldMappings: [], filter: "", maxItems: 1000 };
 const config: ServiceNowConfig = {
   configured: true, version: 1, instanceUrl: "https://dev1.service-now.com", username: "eam", hasPassword: true,
-  settings, lastSyncAt: null, lastSyncSummary: null, canManage: true, canSync: true
+  settings, lastSyncAt: null, lastSyncSummary: null, syncHistory: [], canManage: true, canSync: true
 };
 
 describe("#157 ServiceNow integration in the UI", () => {
@@ -34,9 +34,10 @@ describe("#157 ServiceNow integration in the UI", () => {
     expect(integrationDirty({ ...config, configured: false, instanceUrl: "", username: "" }, { instanceUrl: "", username: "", password: "" }, settings)).toBe(false);
   });
 
-  it("marks components that come from ServiceNow in the detail panel", () => {
-    expect(isFromServiceNow("servicenow:0123456789abcdef0123456789abcdef")).toBe(true);
-    expect(isFromServiceNow("SAP-4711")).toBe(false);
+  it("marks components that come from a source system in the detail panel", () => {
+    expect(sourceOf("servicenow:0123456789abcdef0123456789abcdef")?.kind).toBe("servicenow");
+    expect(sourceOf("jira-assets:101")?.kind).toBe("jira-assets");
+    expect(sourceOf("SAP-4711")).toBeUndefined();
     const state: SidebarState = {
       metamodel: { id: "mm", name: "Test", description: "", version: "1", isActive: true, createdAt: "", updatedAt: "" },
       componentTypes: [{ id: "type", name: "Application", description: "", color: "#fff", icon: "app", customPropertyKeys: [] }],
@@ -53,5 +54,21 @@ describe("#157 ServiceNow integration in the UI", () => {
     expect(render("sn")).toContain("Stammt aus der CMDB");
     expect(render("own")).not.toContain("Stammt aus der CMDB");
     spy.mockRestore();
+  });
+
+  it("links to the record in the source system and knows which properties come from there", () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    expect(sourceLink("https://dev1.service-now.com", `servicenow:${id}`)).toBe(`https://dev1.service-now.com/nav_to.do?uri=${encodeURIComponent(`cmdb_ci.do?sys_id=${id}`)}`);
+    expect(sourceLink("https://dev1.service-now.com/", `servicenow:rel:${id}`)).toContain(encodeURIComponent("cmdb_rel_ci.do"));
+    expect(sourceLink("https://dev1.service-now.com", "servicenow:<script>")).toBeNull();
+    expect(sourceLink("javascript:alert(1)", `servicenow:${id}`)).toBeNull();
+    expect(sourceLink("", `servicenow:${id}`)).toBeNull();
+    expect(sourceLink("https://firma.atlassian.net", "jira-assets:101")).toBe("https://firma.atlassian.net/jira/servicedesk/assets/object/101");
+    expect(sourceLink("https://firma.atlassian.net", "jira-assets:rel:101-7-201")).toBeNull();
+    expect(sourceLink("https://firma.atlassian.net", "jira-assets:../x")).toBeNull();
+    const withFields = { ...config, settings: { ...settings, fieldMappings: [{ field: "owned_by", property: "owner" }, { field: "os", property: "platform" }] } };
+    expect(managedProperties(withFields, ["owner", "version"])).toEqual(["owner"]);
+    expect(managedProperties({ ...withFields, configured: false }, ["owner"])).toEqual([]);
+    expect(managedProperties(null, ["owner"])).toEqual([]);
   });
 });

@@ -26,7 +26,8 @@ import { AccessContext, canOpenArea, displayRoleName, isRole, ROLE_DESCRIPTIONS,
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
-import IntegrationsView from "./IntegrationsView";
+import { IntegrationsArea } from "./IntegrationsView";
+import { refreshIntegrationInfo, resetIntegrationInfo, useIntegrationInfo } from "./integrationApi";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
 import { forgetSessionOwnership } from "./ownership";
@@ -269,7 +270,16 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   /** #157: nach einem ServiceNow-Abgleich das Modell neu laden (Fehler zeigt die Integrationsseite selbst). */
   const reloadAfterIntegration = useCallback(async () => {
     setSidebarState(await sidebarApi.getAll());
+    await refreshIntegrationInfo();
   }, []);
+  // Stand der Schnittstelle je angemeldeter Person (Schreibschutz im Detail-Panel, Hinweis am Reiter).
+  useEffect(() => {
+    void refreshIntegrationInfo();
+    return () => resetIntegrationInfo();
+  }, [currentUserId, user.id]);
+  const serviceNow = useIntegrationInfo("servicenow");
+  const jiraAssets = useIntegrationInfo("jira-assets");
+  const integrationFailed = !!serviceNow?.lastSyncSummary?.error || !!jiraAssets?.lastSyncSummary?.error;
 
   /** Öffnet, was ein Link beschreibt – oder erklärt verständlich, warum das nicht geht. */
   const applyLink = useCallback((link: DeepLink) => {
@@ -493,7 +503,11 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
           </button>}
           {canManageUsers && <button className={`tabs-diagram-tab${workspaceView === "users" ? " active" : ""}`} onClick={() => switchArea("users")}>Nutzerverwaltung</button>}
           {canReadAudit && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "audit" ? " active" : ""}`} onClick={() => switchArea("audit")}><ScrollText size={14} /> Protokoll</button>}
-          {canOpenIntegrations && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "integrations" ? " active" : ""}`} onClick={() => switchArea("integrations")}><Plug size={14} /> Integrationen</button>}
+          {canOpenIntegrations && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "integrations" ? " active" : ""}`} onClick={() => switchArea("integrations")}
+            title={integrationFailed ? "Der letzte ServiceNow-Abgleich ist fehlgeschlagen" : undefined}>
+            <Plug size={14} /> Integrationen
+            {integrationFailed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
+          </button>}
         </nav>
         {activeDiagram && (
           <nav className="tabs" aria-label="Geöffnetes Diagramm">
@@ -635,7 +649,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
           ) : workspaceView === "audit" && canReadAudit ? (
             <AuditLogView />
           ) : workspaceView === "integrations" && canOpenIntegrations ? (
-            <IntegrationsView sidebarState={sidebarState} onModelChanged={reloadAfterIntegration} />
+            <IntegrationsArea sidebarState={sidebarState} onModelChanged={reloadAfterIntegration} />
           ) : workspaceView === "users" && canManageUsers ? (
             <UserManagement onRoleChanged={onRoleChanged} onPreview={onPreview} currentUserId={currentUserId ?? user.id} componentTypes={sidebarState.componentTypes} connectionTypes={sidebarState.connectionTypes} />
           ) : workspaceView === "metamodel" && canManageMetamodel ? (

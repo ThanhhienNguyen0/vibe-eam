@@ -1,12 +1,13 @@
 import { Prisma, type IntegrationConnection } from "@prisma/client";
 import { databaseSidebarRepository } from "../persistence/databaseSidebarRepository.js";
 import { currentPrincipal, requireCompanyId } from "../tenant.js";
+import type { IntegrationKind } from "./provider.js";
 
 /** Speicherung der Zugänge zu Fremdsystemen (#157). Immer auf die Firma der angemeldeten Person begrenzt. */
 // Gleicher Pool wie das Modell – kein zusätzlicher Datenbank-Client.
 const prisma = () => databaseSidebarRepository().client;
 
-export type IntegrationKind = "servicenow";
+export type { IntegrationKind };
 
 export interface IntegrationWrite {
   instanceUrl: string;
@@ -80,15 +81,61 @@ export async function saveIntegration(
   });
 }
 
-/** Abgleich festhalten. `succeeded = false` lässt den Zeitpunkt des letzten erfolgreichen Abgleichs stehen. */
+export const SYNC_HISTORY_LIMIT = 20;
+
+export interface SyncHistoryEntry {
+  at: string;
+  /** Wer abgeglichen hat: Name der Person oder „ServiceNow-Abgleich (automatisch)“. */
+  actor: string;
+  automatic: boolean;
+  succeeded: boolean;
+  created?: number;
+  changed?: number;
+  removed?: number;
+  skipped?: number;
+  error?: string;
+}
+
+async function actorLabel(): Promise<string> {
+  const principal = currentPrincipal();
+  if (principal?.systemActor) return principal.systemActor;
+  if (!principal?.userId) return "System";
+  const user = await prisma().user.findFirst({ where: { id: principal.userId, companyId: requireCompanyId() }, select: { name: true, email: true } });
+  return user ? user.name ?? user.email : "Unbekannt";
+}
+
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/**
+ * Abgleich festhalten. `succeeded = false` lässt den Zeitpunkt des letzten erfolgreichen Abgleichs stehen.
+ * Zusätzlich ein Eintrag im Verlauf (neueste zuerst, gekappt).
+ */
 export async function recordSync(kind: IntegrationKind, summary: Record<string, unknown>, succeeded = true): Promise<void> {
   const now = new Date();
-  await prisma().integrationConnection.updateMany({
-    where: { companyId: requireCompanyId(), kind },
-    data: {
-      ...(succeeded ? { lastSyncAt: now } : {}),
-      lastSyncSummary: { ...summary, attemptedAt: now.toISOString() } as Prisma.InputJsonValue
-    }
+  const companyId = requireCompanyId();
+  const entry: SyncHistoryEntry = {
+    at: now.toISOString(),
+    actor: await actorLabel(),
+    automatic: summary.automatic === true,
+    succeeded,
+    created: count(summary.created),
+    changed: count(summary.changed),
+    removed: count(summary.removed),
+    skipped: count(summary.skipped),
+    ...(typeof summary.error === "string" ? { error: summary.error } : {})
+  };
+  await prisma().$transaction(async (tx) => {
+    const existing = await tx.integrationConnection.findUnique({ where: { companyId_kind: { companyId, kind } }, select: { syncHistory: true } });
+    if (!existing) return;
+    const history = Array.isArray(existing.syncHistory) ? existing.syncHistory : [];
+    await tx.integrationConnection.update({
+      where: { companyId_kind: { companyId, kind } },
+      data: {
+        ...(succeeded ? { lastSyncAt: now } : {}),
+        lastSyncSummary: { ...summary, attemptedAt: now.toISOString() } as Prisma.InputJsonValue,
+        syncHistory: [entry, ...history].slice(0, SYNC_HISTORY_LIMIT) as Prisma.InputJsonValue
+      }
+    });
   });
 }
 

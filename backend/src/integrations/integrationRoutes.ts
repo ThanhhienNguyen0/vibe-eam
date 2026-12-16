@@ -5,18 +5,19 @@ import { readSidebarState } from "../Sidebar/sidebarStore.js";
 import { currentPrincipal } from "../tenant.js";
 import { IntegrationVersionConflict, readIntegration, saveIntegration } from "./integrationStore.js";
 import { SecretUnreadableError, createSecretBox, type SecretBox } from "./secretBox.js";
-import { ServiceNowClient, ServiceNowError, type FetchLike, type ServiceNowCredentials } from "./servicenow/servicenowClient.js";
-import { IntegrationInputError, defaultSettings, normalizeInstanceUrl, parseSettings, readStoredSettings, type AuthMode } from "./servicenow/servicenowConfig.js";
-import { applySync, planSync } from "./servicenow/servicenowSync.js";
+import { IntegrationInputError, SourceSystemError, compoundLabel, type AuthMode, type FetchLike, type IntegrationProvider } from "./provider.js";
+import { providerFor } from "./providers.js";
+import { parseSettings, readStoredSettings } from "./settings.js";
+import { applySync, planSync } from "./sync.js";
 
 /**
- * ServiceNow-CMDB-Schnittstelle (#157), eingehängt unter /api/integrations. Nur lesend:
- * ServiceNow → EAM. Jede Route steht zusätzlich in ROUTE_POLICIES.
- *   GET  /servicenow           Einstellungen (ohne Passwort; Benutzername nur für Verwaltende)
- *   PUT  /servicenow           Einstellungen speichern            (integration:manage)
- *   POST /servicenow/test      Verbindung prüfen                  (integration:manage)
- *   POST /servicenow/preview   Abgleich als Vorschau              (import:run)
- *   POST /servicenow/commit    Abgleich übernehmen                (import:run)
+ * Schnittstellen zu Quellsystemen (#157), eingehängt unter /api/integrations. Nur lesend:
+ * Quellsystem → EAM. :provider ist „servicenow“ oder „jira-assets“. Jede Route steht zusätzlich in ROUTE_POLICIES.
+ *   GET  /:provider           Einstellungen (ohne Passwort; Benutzername nur für Verwaltende)
+ *   PUT  /:provider           Einstellungen speichern            (integration:manage)
+ *   POST /:provider/test      Verbindung prüfen                  (integration:manage)
+ *   POST /:provider/preview   Abgleich als Vorschau              (import:run)
+ *   POST /:provider/commit    Abgleich übernehmen                (import:run)
  */
 export interface IntegrationRouterOptions {
   secret: string;
@@ -24,7 +25,6 @@ export interface IntegrationRouterOptions {
   environment?: NodeJS.ProcessEnv;
 }
 
-const KIND = "servicenow";
 const MAX_USERNAME = 200;
 const MAX_PASSWORD = 500;
 
@@ -41,20 +41,26 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
   const router = Router();
   const box: SecretBox = createSecretBox(options.secret);
   const environment = options.environment ?? process.env;
-  const clientFor = (credentials: ServiceNowCredentials) => new ServiceNowClient(credentials, options.fetchImpl);
   const deps = { box, fetchImpl: options.fetchImpl };
 
+  /** Anbieter aus dem Pfad; unbekannte Namen gibt es nicht (404). */
+  function providerOf(req: Request): IntegrationProvider {
+    const provider = providerFor(String(req.params.provider ?? ""));
+    if (!provider) throw new IntegrationInputError("Diese Schnittstelle gibt es nicht.", 404);
+    return provider;
+  }
+
   /** Zugangsdaten aus Formular + Gespeichertem. Ein neues Ziel braucht immer ein neu eingegebenes Passwort/Secret. */
-  async function credentialsFrom(body: Record<string, unknown>, authMode: AuthMode) {
-    const instanceUrl = normalizeInstanceUrl(body.instanceUrl, environment);
+  async function credentialsFrom(provider: IntegrationProvider, body: Record<string, unknown>, authMode: AuthMode) {
+    const instanceUrl = provider.normalizeInstanceUrl(body.instanceUrl, environment);
     const username = text(body.username);
-    const who = authMode === "oauth" ? "die Client-ID des OAuth-Clients" : "den Benutzernamen des ServiceNow-Integrationskontos";
+    const who = authMode === "oauth" ? "die Client-ID des OAuth-Clients" : provider.credentialLabels.account;
     if (!username || username.length > MAX_USERNAME) throw new IntegrationInputError(`Bitte ${who} angeben.`);
     const password = typeof body.password === "string" ? body.password : "";
     if (password.length > MAX_PASSWORD) throw new IntegrationInputError("Das Passwort ist zu lang.");
-    const stored = await readIntegration(KIND);
+    const stored = await readIntegration(provider.kind);
     if (password) return { instanceUrl, username, password, authMode, stored, passwordChanged: true };
-    if (!stored?.secretCipher) throw new IntegrationInputError(authMode === "oauth" ? "Bitte das Client-Secret eingeben." : "Bitte das Passwort eingeben.");
+    if (!stored?.secretCipher) throw new IntegrationInputError(`Bitte ${authMode === "oauth" ? "das Client-Secret" : provider.credentialLabels.secret} eingeben.`);
     // Sonst ließe sich das gespeicherte Geheimnis an eine andere Instanz schicken.
     if (stored.instanceUrl !== instanceUrl || stored.username !== username || readStoredSettings(stored.settings).authMode !== authMode) {
       throw new IntegrationInputError("Adresse, Anmeldeart oder Benutzer wurden geändert – bitte das Passwort bzw. Secret neu eingeben.");
@@ -62,18 +68,19 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
     return { instanceUrl, username, password: box.open(stored.secretCipher), authMode, stored, passwordChanged: false };
   }
 
-  const authModeOf = (value: unknown): AuthMode => {
+  const authModeOf = (provider: IntegrationProvider, value: unknown): AuthMode => {
     if (value === undefined || value === "basic") return "basic";
-    if (value === "oauth") return "oauth";
+    if (value === "oauth" && provider.supportsOAuth) return "oauth";
     throw new IntegrationInputError("Unbekannte Anmeldeart.");
   };
 
-  router.get("/servicenow", async (_req, res, next) => {
+  router.get("/:provider", async (req, res, next) => {
     try {
       res.setHeader("Cache-Control", "no-store");
+      const provider = providerOf(req);
       const principal = currentPrincipal();
       const canManage = !!principal && can(principal.grants, "integration", "manage");
-      const stored = await readIntegration(KIND);
+      const stored = await readIntegration(provider.kind);
       // Beim allerersten Laden einer neuen Firma legt ein paralleler Request evtl. gerade das Startmodell an.
       const state = await readSidebarState().catch(async (error: unknown) => {
         if (error instanceof OptimisticLockError) return readSidebarState();
@@ -85,9 +92,10 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
         instanceUrl: stored?.instanceUrl ?? "",
         username: canManage ? stored?.username ?? "" : "",
         hasPassword: !!stored?.secretCipher,
-        settings: stored ? readStoredSettings(stored.settings) : defaultSettings(state),
+        settings: stored ? readStoredSettings(stored.settings) : provider.defaultSettings(state),
         lastSyncAt: stored?.lastSyncAt ?? null,
         lastSyncSummary: stored?.lastSyncSummary ?? null,
+        syncHistory: Array.isArray(stored?.syncHistory) ? stored.syncHistory : [],
         canManage,
         canSync: !!principal && can(principal.grants, "import", "run")
       });
@@ -96,21 +104,22 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
     }
   });
 
-  router.put("/servicenow", async (req, res, next) => {
+  router.put("/:provider", async (req, res, next) => {
     try {
+      const provider = providerOf(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
       const version = Number(body.version);
       if (!Number.isSafeInteger(version) || version < 0) throw new IntegrationInputError("version fehlt oder ist ungültig.");
       const state = await readSidebarState();
-      const settings = parseSettings(body.settings, state);
-      const { instanceUrl, username, password, stored, passwordChanged } = await credentialsFrom(body, settings.authMode);
-      const saved = await saveIntegration(KIND, version, {
+      const settings = parseSettings(body.settings, state, provider);
+      const { instanceUrl, username, password, stored, passwordChanged } = await credentialsFrom(provider, body, settings.authMode);
+      const saved = await saveIntegration(provider.kind, version, {
         instanceUrl,
         username,
         secretCipher: passwordChanged ? box.seal(password) : stored!.secretCipher,
         settings
       }, {
-        summary: `ServiceNow-Zugang ${stored ? "geändert" : "eingerichtet"}: ${instanceUrl}`,
+        summary: `${compoundLabel(provider)}-Zugang ${stored ? "geändert" : "eingerichtet"}: ${instanceUrl}`,
         details: {
           instanceUrl,
           username,
@@ -119,6 +128,7 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
           autoSync: settings.autoSync,
           classMappings: settings.classMappings.length,
           relationMappings: settings.relationMappings.length,
+          fieldMappings: settings.fieldMappings.map((mapping) => `${mapping.field} → ${mapping.property}`),
           filter: settings.filter,
           maxItems: settings.maxItems
         }
@@ -129,41 +139,43 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
     }
   });
 
-  router.post("/servicenow/test", async (req, res, next) => {
+  router.post("/:provider/test", async (req, res, next) => {
     try {
+      const provider = providerOf(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const { instanceUrl, username, password, authMode } = await credentialsFrom(body, authModeOf(body.authMode));
-      await clientFor({ instanceUrl, username, password, authMode }).test();
+      const { instanceUrl, username, password, authMode } = await credentialsFrom(provider, body, authModeOf(provider, body.authMode));
+      await provider.createClient({ instanceUrl, username, password, authMode }, options.fetchImpl).test();
       res.json({ ok: true, message: "Verbindung erfolgreich: Anmeldung und Lesezugriff auf die CMDB funktionieren." });
     } catch (error) {
       next(error);
     }
   });
 
-  router.post("/servicenow/preview", async (_req, res, next) => {
+  router.post("/:provider/preview", async (req, res, next) => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      res.json((await planSync(deps)).description);
+      res.json((await planSync(deps, providerOf(req).kind)).description);
     } catch (error) {
       next(error);
     }
   });
 
-  router.post("/servicenow/commit", async (req, res, next) => {
+  router.post("/:provider/commit", async (req, res, next) => {
     try {
       res.setHeader("Cache-Control", "no-store");
+      const provider = providerOf(req);
       const expectedRaw = firstQuery(req.query.expectedRevision);
       const sourceHash = firstQuery(req.query.sourceHash);
       if (expectedRaw === undefined || !sourceHash) throw new IntegrationInputError("Die Übernahme braucht Revision und Fingerabdruck aus der Vorschau.", 428);
       if (!/^\d+$/.test(expectedRaw)) throw new IntegrationInputError("expectedRevision muss eine nichtnegative ganze Zahl sein.");
-      const plan = await planSync(deps);
+      const plan = await planSync(deps, provider.kind);
       const { description } = plan;
       if (Number(expectedRaw) !== description.dataRevision) {
         res.status(409).json({ error: "Das Modell wurde seit der Vorschau geändert. Bitte erneut prüfen.", code: "IMPORT_BASE_REVISION_CONFLICT", currentRevision: description.dataRevision });
         return;
       }
       if (sourceHash !== description.sourceHash) {
-        res.status(409).json({ error: "Die Daten in ServiceNow haben sich seit der Vorschau geändert. Bitte erneut prüfen.", code: "SERVICENOW_SOURCE_CHANGED" });
+        res.status(409).json({ error: `Die Daten in ${provider.label} haben sich seit der Vorschau geändert. Bitte erneut prüfen.`, code: "SERVICENOW_SOURCE_CHANGED" });
         return;
       }
       const skipInvalid = firstQuery(req.query.skipInvalid) === "true";
@@ -184,7 +196,7 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
       res.status(error.status).json({ error: error.message });
       return;
     }
-    if (error instanceof ServiceNowError) {
+    if (error instanceof SourceSystemError) {
       res.status(error.status).json({ error: error.message, code: "SERVICENOW_ERROR" });
       return;
     }

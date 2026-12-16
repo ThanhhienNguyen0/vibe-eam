@@ -8,7 +8,8 @@ import type { Role } from "../auth/policy.js";
 import type { SidebarState } from "../Sidebar/sidebarTypes.js";
 import { MOCK_OAUTH, startMockServiceNow, type MockServiceNow } from "./servicenow/mockServiceNow.js";
 import { createSecretBox, integrationSecret } from "./secretBox.js";
-import { runDueAutoSyncs } from "./servicenow/servicenowSync.js";
+import { runDueAutoSyncs } from "./sync.js";
+import { MOCK_JIRA, startMockJiraAssets, type MockJiraAssets } from "./jira/mockJiraAssets.js";
 
 // Runs only against an isolated req24_test_ database.
 const url = process.env.TEST_DATABASE_URL;
@@ -20,15 +21,21 @@ const app = createApp({ jwtSecret: secret, authRepository: repository, userRepos
 const password = "integration-local-test-only-password";
 const SN_PASSWORD = "geheim-123";
 let mock: MockServiceNow;
+let jira: MockJiraAssets;
 const previousAllowed = process.env.SERVICENOW_ALLOWED_ORIGINS;
+const previousJiraAllowed = process.env.JIRA_ALLOWED_ORIGINS;
 
 beforeAll(async () => {
   mock = await startMockServiceNow();
+  jira = await startMockJiraAssets();
   process.env.SERVICENOW_ALLOWED_ORIGINS = mock.url;
+  process.env.JIRA_ALLOWED_ORIGINS = jira.url;
 });
 afterAll(async () => {
   process.env.SERVICENOW_ALLOWED_ORIGINS = previousAllowed;
+  process.env.JIRA_ALLOWED_ORIGINS = previousJiraAllowed;
   await mock.close();
+  await jira.close();
   await prisma.$disconnect();
 });
 
@@ -218,6 +225,11 @@ describe.skipIf(!url)("#157 ServiceNow CMDB interface against real PostgreSQL", 
       const auto = await prisma.auditLogEntry.findFirstOrThrow({ where: { companyId: admin.companyId, summary: { contains: "(automatisch)" } }, orderBy: { createdAt: "desc" } });
       expect(auto).toMatchObject({ actorType: "system", actorLabel: "ServiceNow-Abgleich (automatisch)", userId: null });
       expect((await api(admin.token).get()).body.lastSyncSummary).toMatchObject({ automatic: true, changed: 1, removed: 0 });
+      // Verlauf: neueste zuerst, mit Auslöser.
+      const history = (await api(admin.token).get()).body.syncHistory as Array<{ actor: string; automatic: boolean; succeeded: boolean; changed?: number; removed?: number }>;
+      expect(history[0]).toMatchObject({ actor: "ServiceNow-Abgleich (automatisch)", automatic: true, succeeded: true, changed: 1 });
+      expect(history.some((entry) => !entry.automatic && entry.removed === 1)).toBe(true);
+      expect(history.every((entry) => entry.actor)).toBe(true);
       // Gleich danach ist nichts fällig.
       const before = await prisma.auditLogEntry.count({ where: { companyId: admin.companyId } });
       await runDueAutoSyncs({ box });
@@ -226,5 +238,86 @@ describe.skipIf(!url)("#157 ServiceNow CMDB interface against real PostgreSQL", 
       mock.data.cis.find((item) => item.name === "CRM Cloud")!.name = "CRM Online";
       mock.data.cis.push(goneAgain);
     }
+
+    // Was aus ServiceNow kommt, wird dort gepflegt: Name und zugeordnete Eigenschaften sind gesperrt, eigene Eigenschaften frei.
+    model = await sidebar(admin.token);
+    const erp = model.components.find((item) => item.name === "SAP ERP")!;
+    expect(erp.properties.owner).toBe("Anna Becker");
+    const patch = (body: Record<string, unknown>) => request(app).patch(`/api/sidebar/components/${erp.id}`)
+      .set("Authorization", `Bearer ${admin.token}`).set("If-Match", String(erp.version ?? 1)).send(body);
+    const renamed = await patch({ name: "Mein ERP" });
+    expect(renamed.status).toBe(409);
+    expect(renamed.body).toMatchObject({ code: "MANAGED_BY_SOURCE_SYSTEM", fields: ["Name"] });
+    expect((await patch({ properties: { ...erp.properties, owner: "Jemand" } })).body.fields).toEqual(["owner"]);
+    expect((await patch({ properties: { ...erp.properties, notiz: "eigene Notiz" } })).status).toBe(200);
+    // Manuelle Fehler beim Verbindungstest bleiben außen vor; ein fehlgeschlagener automatischer Lauf landet im Verlauf.
+    const failing = await prisma.integrationConnection.findFirstOrThrow({ where: { companyId: admin.companyId } });
+    await prisma.integrationConnection.update({ where: { id: failing.id }, data: { secretCipher: createSecretBox(integrationSecret(secret, {})).seal("falsch"), lastSyncAt: new Date(Date.now() - 25 * 3600_000), lastSyncSummary: {} } });
+    await runDueAutoSyncs({ box: createSecretBox(integrationSecret(secret, {})) });
+    const afterFailure = (await api(admin.token).get()).body;
+    expect(afterFailure.syncHistory[0]).toMatchObject({ automatic: true, succeeded: false });
+    expect(afterFailure.syncHistory[0].error).toMatch(/abgelehnt/);
+    expect(afterFailure.lastSyncSummary.error).toMatch(/abgelehnt/);
+  });
+
+  it("connects Jira Assets next to ServiceNow with the same preview, commit, lock and history", async () => {
+    const admin = await registerCompany();
+    const jiraApi = (token: string) => ({
+      get: () => request(app).get("/api/integrations/jira-assets").set("Authorization", `Bearer ${token}`),
+      put: (body: Record<string, unknown>) => request(app).put("/api/integrations/jira-assets").set("Authorization", `Bearer ${token}`).send(body),
+      test: (body: Record<string, unknown>) => request(app).post("/api/integrations/jira-assets/test").set("Authorization", `Bearer ${token}`).send(body),
+      preview: () => request(app).post("/api/integrations/jira-assets/preview").set("Authorization", `Bearer ${token}`),
+      commit: (query: string) => request(app).post(`/api/integrations/jira-assets/commit?${query}`).set("Authorization", `Bearer ${token}`)
+    });
+    expect((await request(app).get("/api/integrations/gibt-es-nicht").set("Authorization", `Bearer ${admin.token}`)).status).toBe(404);
+
+    const initial = await jiraApi(admin.token).get();
+    expect(initial.body).toMatchObject({ configured: false });
+    expect(initial.body.settings.classMappings.map((item: { className: string }) => item.className)).toEqual(["Application", "Server"]);
+    const form = { instanceUrl: jira.url, username: MOCK_JIRA.email, password: MOCK_JIRA.token, settings: initial.body.settings, version: 0 };
+    expect((await jiraApi(admin.token).test({ ...form, password: "falsch" })).body.error).toMatch(/API-Token/);
+    expect((await jiraApi(admin.token).put({ ...form, settings: { ...form.settings, authMode: "oauth" } })).status).toBe(400);
+    expect((await jiraApi(admin.token).put(form)).status).toBe(200);
+    const stored = await prisma.integrationConnection.findFirstOrThrow({ where: { companyId: admin.companyId, kind: "jira-assets" } });
+    expect(stored.secretCipher).not.toContain(MOCK_JIRA.token);
+
+    // ServiceNow daneben: getrennte Einstellungen, getrennte Elemente.
+    const snSettings = (await api(admin.token).get()).body.settings;
+    expect((await api(admin.token).put({ instanceUrl: mock.url, username: "eam.integration", password: SN_PASSWORD, settings: { ...snSettings, filter: "operational_status=1" }, version: 0 })).status).toBe(200);
+
+    const preview = await jiraApi(admin.token).preview();
+    expect(preview.status).toBe(200);
+    expect(preview.body.source).toEqual({ items: 5, relations: 3 });
+    const commit = await jiraApi(admin.token).commit(`expectedRevision=${preview.body.dataRevision}&sourceHash=${preview.body.sourceHash}`);
+    expect(commit.status).toBe(200);
+    const snPreview = await api(admin.token).preview();
+    expect((await api(admin.token).commit(`expectedRevision=${snPreview.body.dataRevision}&sourceHash=${snPreview.body.sourceHash}`)).status).toBe(200);
+
+    const model = await sidebar(admin.token);
+    expect(model.components.filter((item) => item.externalId?.startsWith("jira-assets:"))).toHaveLength(5);
+    expect(model.components.filter((item) => item.externalId?.startsWith("servicenow:"))).toHaveLength(6);
+    // Beide Systeme liefern ein „SAP ERP“ – es sind verschiedene Elemente (verschiedene Externe IDs).
+    const jiraErp = model.components.find((item) => item.externalId === "jira-assets:101")!;
+    expect(jiraErp.properties).toMatchObject({ owner: "Anna Becker" });
+
+    // Entfernen in Jira plant nur Jira-Elemente, nie die aus ServiceNow.
+    const index = jira.data.objects.findIndex((item) => item.label === "Webshop");
+    const [gone] = jira.data.objects.splice(index, 1);
+    try {
+      const again = await jiraApi(admin.token).preview();
+      expect(again.body.removals.map((item: { label: string }) => item.label)).toEqual(["Webshop"]);
+    } finally {
+      jira.data.objects.splice(index, 0, gone);
+    }
+
+    const locked = await request(app).patch(`/api/sidebar/components/${jiraErp.id}`).set("Authorization", `Bearer ${admin.token}`)
+      .set("If-Match", String(jiraErp.version ?? 1)).send({ name: "Mein ERP" });
+    expect(locked.status).toBe(409);
+    expect(locked.body).toMatchObject({ code: "MANAGED_BY_SOURCE_SYSTEM", source: "jira-assets" });
+    expect(locked.body.error).toMatch(/Jira Assets/);
+
+    const audit = await prisma.auditLogEntry.findFirstOrThrow({ where: { companyId: admin.companyId, action: "import.jira-assets" } });
+    expect(audit.summary).toMatch(/^Jira-Assets-Abgleich/);
+    expect((await jiraApi(admin.token).get()).body.syncHistory[0]).toMatchObject({ succeeded: true, created: 8 });
   });
 });

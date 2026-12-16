@@ -1,5 +1,7 @@
 # ServiceNow-CMDB-Schnittstelle (#157)
 
+> Die Schnittstelle ist allgemein gebaut: Vorschau, Übernahme, Entfernen, Feld-Zuordnung, Schreibschutz, Verlauf und automatischer Abgleich gelten für jedes angebundene System. Als zweites System ist **Jira Service Management Assets** angebunden, siehe [JIRA_ASSETS_INTEGRATION.md](JIRA_ASSETS_INTEGRATION.md). Unter *Integrationen* schaltet man oben zwischen den Systemen um.
+
 ## Wozu?
 
 Die CMDB in ServiceNow ist die führende Quelle für den technischen Bestand: Anwendungen, Server, Datenbanken und ihre Abhängigkeiten. Das EAM ergänzt die fachliche Sicht (Capabilities, Prozesse, Verantwortliche, Bewertungen). Ohne Schnittstelle müsste derselbe Bestand doppelt gepflegt werden und würde auseinanderlaufen.
@@ -30,8 +32,19 @@ Die CMDB in ServiceNow ist die führende Quelle für den technischen Bestand: An
 2. Einen eigenen Benutzer für die Schnittstelle anlegen, z. B. `eam.integration`:
    - Unter *Web service access only* einen Haken setzen.
    - Nur Leserechte vergeben, z. B. die Rolle `cmdb_read`.
-   - Kein Admin-Konto verwenden.
+   - Kein Admin-Konto verwenden. Auf neueren Instanzen geht das ohnehin nicht: Für `admin` ist MFA erzwungen, deshalb lehnt die API Benutzer/Passwort mit 401 ab, obwohl der Browser-Login klappt. Konten mit *Web service access only* sind davon ausgenommen.
 3. Entwickler-Instanzen schlafen nach einiger Zeit ein. Dann liefert ServiceNow HTML statt JSON, und das EAM meldet das verständlich. Die Instanz im Developer-Portal wieder aufwecken.
+
+### Erprobt an einer echten Instanz
+
+Getestet am 16.12.2026 mit einer Entwickler-Instanz und deren Demo-Daten (Integrationskonto nur mit `cmdb_read`):
+
+- Verbindungstest etwa 0,5 s, kompletter Abzug etwa 2 s.
+- Mit der Standard-Zuordnung wurden 56 CIs (40 Server, 16 Anwendungen) und 22 Beziehungen gelesen und übernommen.
+- Web-, Mail- und Java-App-Server sind in ServiceNow Unterklassen von `cmdb_ci_appl` und kommen daher als Application.
+- `os` → platform war bei 39 Servern gefüllt. Referenzfelder kommen als Name.
+- Eine Beziehung (Technology Node → Application) erlaubt das Standard-Metamodell nicht. Sie erscheint als Fehler und wird bewusst übersprungen.
+- Der zweite Abgleich meldet „Alles aktuell“ und nennt den dauerhaft übersprungenen Eintrag.
 
 ### 2. Im EAM
 
@@ -58,6 +71,34 @@ Den Abgleich darf jede Person mit dem Recht „Excel/CSV-Import ausführen“ st
 | `Depends on::Used by`, `Runs on::Runs`, `Hosted on::Hosts` | depends_on |
 
 Beziehungen, die das Metamodell nicht erlaubt, erscheinen in der Vorschau als Fehler. Sie lassen sich bewusst überspringen.
+
+### Felder → Eigenschaften
+
+Zusätzlich zu Name und Beschreibung lassen sich beliebige CI-Felder auf Eigenschaften der Komponententypen abbilden. Vorbelegt sind:
+
+| Feld in ServiceNow | Eigenschaft im EAM |
+|---|---|
+| `owned_by` | owner (Application) |
+| `version` | version (Application) |
+| `environment` | environment (Technology Node) |
+| `os` | platform (Technology Node) |
+
+- Referenzfelder (z. B. `owned_by`, `support_group`) kommen als lesbarer Name, nicht als sys_id (`sysparm_display_value=all`).
+- Ein Feld wird nur bei Typen gesetzt, die die Eigenschaft haben. Fehlt sie bei einem Typ, bleibt sie dort unberührt.
+- Ist das Feld in ServiceNow leer, wird die Eigenschaft im EAM geleert.
+
+### Was ServiceNow pflegt (Schreibschutz)
+
+Solange die Schnittstelle eingerichtet ist, gelten bei Elementen aus ServiceNow folgende Felder als führend in der CMDB:
+
+- **Komponenten:** Name, Typ, Beschreibung, Externe ID und die zugeordneten Eigenschaften.
+- **Verbindungen:** Typ, Quelle, Ziel und Externe ID.
+
+Der Server lehnt Änderungen daran ab (409, `MANAGED_BY_SOURCE_SYSTEM`, mit `source: "servicenow"`). So geht nichts beim nächsten Abgleich stillschweigend verloren. Frei bleiben eigene Eigenschaften, Name und Beschreibung von Verbindungen, Diagramme und eigene Verbindungen. Das Detail-Panel zeigt die gesperrten Felder schreibgeschützt an und verlinkt den Datensatz in ServiceNow.
+
+### Verlauf und Fehlerhinweis
+
+Jeder Abgleich (manuell oder automatisch) und jeder fehlgeschlagene automatische Versuch landet im Verlauf. Gespeichert werden die letzten 20, mit Zeitpunkt, Auslöser und Ergebnis. Ist der letzte Versuch fehlgeschlagen, zeigt der Reiter „Integrationen“ einen roten Punkt.
 
 ## Sicherheit
 
@@ -98,6 +139,8 @@ Automatische Tests:
 - `backend/src/integrations/integration.database.test.ts`: Rechte, Speicherung, Vorschau, Übernahme, Konflikte; gegen PostgreSQL
 
 ## API
+
+Die gleichen Pfade gibt es für Jira Assets unter `/api/integrations/jira-assets`.
 
 | Methode | Pfad | Recht |
 |---|---|---|

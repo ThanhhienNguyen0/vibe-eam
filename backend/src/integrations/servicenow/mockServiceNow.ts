@@ -6,7 +6,11 @@ import { createHash } from "node:crypto";
  * Basic Auth, Tabellenvererbung der CMDB, sysparm_query (field=value, fieldIN…, ORDERBY), Seiten.
  * Start als eigener Prozess: node dist/integrations/servicenow/mockServiceNow.js [port]
  */
-export interface MockCi { sys_id: string; name: string; short_description: string; sys_class_name: string; operational_status: string }
+export interface MockCi {
+  sys_id: string; name: string; short_description: string; sys_class_name: string; operational_status: string;
+  /** Weitere Felder; Referenzfelder haben einen eigenen Anzeigewert (z. B. sys_id des Benutzers → Name). */
+  extra?: Record<string, { value: string; display: string }>;
+}
 export interface MockRelation { sys_id: string; parent: string; child: string; type: string }
 
 /** Elternklasse je CI-Klasse – wie in ServiceNow liefert eine Elterntabelle auch alle Kinder. */
@@ -23,16 +27,18 @@ const PARENT_CLASS: Record<string, string> = {
 export const sysId = (seed: string) => createHash("md5").update(seed).digest("hex");
 
 export function demoCmdb(): { cis: MockCi[]; relationTypes: Array<{ sys_id: string; name: string }>; relations: MockRelation[] } {
-  const ci = (name: string, cls: string, description: string, status = "1"): MockCi =>
-    ({ sys_id: sysId(`ci:${name}`), name, short_description: description, sys_class_name: cls, operational_status: status });
+  const person = (name: string) => ({ value: sysId(`user:${name}`), display: name });
+  const plain = (value: string) => ({ value, display: value });
+  const ci = (name: string, cls: string, description: string, status = "1", extra: MockCi["extra"] = {}): MockCi =>
+    ({ sys_id: sysId(`ci:${name}`), name, short_description: description, sys_class_name: cls, operational_status: status, extra });
   const cis = [
-    ci("SAP ERP", "cmdb_ci_business_app", "Zentrales ERP für Finanzen und Logistik"),
-    ci("Webshop", "cmdb_ci_business_app", "Onlineshop für Endkunden"),
-    ci("CRM Online", "cmdb_ci_appl", "Kundenverwaltung"),
-    ci("srv-erp-01", "cmdb_ci_linux_server", "Linux-Server im RZ Nord"),
-    ci("srv-web-01", "cmdb_ci_win_server", "Windows-Server DMZ"),
-    ci("srv-alt-07", "cmdb_ci_linux_server", "Ausgemustert", "6"),
-    ci("erpdb-prod", "cmdb_ci_db_mssql_instance", "Produktive ERP-Datenbank")
+    ci("SAP ERP", "cmdb_ci_business_app", "Zentrales ERP für Finanzen und Logistik", "1", { owned_by: person("Anna Becker"), version: plain("S/4HANA 2023") }),
+    ci("Webshop", "cmdb_ci_business_app", "Onlineshop für Endkunden", "1", { owned_by: person("Jonas Weber"), version: plain("5.2") }),
+    ci("CRM Online", "cmdb_ci_appl", "Kundenverwaltung", "1", { owned_by: person("Anna Becker") }),
+    ci("srv-erp-01", "cmdb_ci_linux_server", "Linux-Server im RZ Nord", "1", { os: plain("Linux Red Hat"), environment: plain("Production") }),
+    ci("srv-web-01", "cmdb_ci_win_server", "Windows-Server DMZ", "1", { os: plain("Windows 2022 Datacenter"), environment: plain("Production") }),
+    ci("srv-alt-07", "cmdb_ci_linux_server", "Ausgemustert", "6", { os: plain("Linux SuSE"), environment: plain("Test") }),
+    ci("erpdb-prod", "cmdb_ci_db_mssql_instance", "Produktive ERP-Datenbank", "1", { environment: plain("Production") })
   ];
   const relationTypes = ["Depends on::Used by", "Runs on::Runs", "Hosted on::Hosts", "Members::Member of"].map((name) => ({ sys_id: sysId(`type:${name}`), name }));
   const rel = (parent: string, type: string, child: string): MockRelation =>
@@ -119,7 +125,19 @@ export function startMockServiceNow(options: { port?: number; host?: string; use
     const offset = Number(url.searchParams.get("sysparm_offset") ?? 0);
     const limit = Number(url.searchParams.get("sysparm_limit") ?? 10000);
     const fields = (url.searchParams.get("sysparm_fields") ?? "").split(",").filter(Boolean);
-    const page = rows.slice(offset, offset + limit).map((row) => (fields.length ? Object.fromEntries(fields.map((field) => [field, row[field] ?? ""])) : row));
+    const displayMode = url.searchParams.get("sysparm_display_value") ?? "false";
+    // Wie ServiceNow: „all“ liefert { value, display_value }, „true“ nur den Anzeigewert.
+    const cell = (row: Record<string, unknown>, field: string) => {
+      const extra = (row.extra as MockCi["extra"] | undefined)?.[field];
+      const value = extra?.value ?? (typeof row[field] === "string" ? row[field] as string : "");
+      const display = extra?.display ?? value;
+      if (displayMode === "all") return { value, display_value: display };
+      return displayMode === "true" ? display : value;
+    };
+    const page = rows.slice(offset, offset + limit).map((row) => {
+      const keys = fields.length ? fields : Object.keys(row).filter((key) => key !== "extra");
+      return Object.fromEntries(keys.map((field) => [field, cell(row, field)]));
+    });
     res.setHeader("X-Total-Count", String(rows.length));
     send(200, { result: page });
   });

@@ -1,38 +1,19 @@
-import { MAX_RELATIONS_LIMIT, type AuthMode, type ServiceNowSettings } from "./servicenowConfig.js";
+import { SourceSystemError, type FetchLike, type SourceClient, type SourceCredentials, type SourceItem, type SourceRelation, type SourceSnapshot } from "../provider.js";
+import { MAX_RELATIONS_LIMIT } from "../settings.js";
+import type { ServiceNowSettings } from "./servicenowConfig.js";
 
 /**
  * Liest CIs und Beziehungen über die Table API von ServiceNow (nur GET, #157).
  * Schutz: keine Weiterleitungen, Zeitlimit je Anfrage, Größen- und Mengenobergrenzen.
+ * Bei OAuth ist `username` die Client-ID und `password` das Client-Secret.
  */
-/** Bei OAuth ist `username` die Client-ID und `password` das Client-Secret. */
-export interface ServiceNowCredentials { instanceUrl: string; username: string; password: string; authMode?: AuthMode }
+export type ServiceNowCredentials = SourceCredentials;
+export type ConfigurationItem = SourceItem;
+export type CiRelation = SourceRelation;
+export type ServiceNowSnapshot = SourceSnapshot;
+export type { FetchLike };
 
-export interface ConfigurationItem {
-  sysId: string;
-  name: string;
-  description: string;
-  className: string;
-  /** Tabelle der Zuordnung, über die das CI gefunden wurde. */
-  mappedClass: string;
-}
-
-export interface CiRelation { sysId: string; parent: string; child: string; relationType: string }
-
-export interface ServiceNowSnapshot {
-  items: ConfigurationItem[];
-  relations: CiRelation[];
-  warnings: string[];
-  /** Wurde alles im Abgleichsumfang gelesen (keine Obergrenze erreicht)? Nur dann darf etwas entfernt werden. */
-  complete: boolean;
-}
-
-export class ServiceNowError extends Error {
-  constructor(message: string, public readonly status = 502) {
-    super(message);
-  }
-}
-
-export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+export class ServiceNowError extends SourceSystemError {}
 
 const PAGE_SIZE = 500;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -40,7 +21,7 @@ const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const SYS_ID = /^[0-9a-f]{32}$/;
 const ID_CHUNK = 100;
 
-export class ServiceNowClient {
+export class ServiceNowClient implements SourceClient {
   private token: { value: string; expiresAt: number } | null = null;
 
   constructor(private readonly credentials: ServiceNowCredentials, private readonly fetchImpl: FetchLike = fetch) {}
@@ -124,14 +105,15 @@ export class ServiceNowClient {
   }
 
   /** Alle Seiten lesen, höchstens `limit` Datensätze. Meldet, ob es mehr gegeben hätte. */
-  private async getAll(table: string, query: string, fields: string, limit: number): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
+  private async getAll(table: string, query: string, fields: string, limit: number, extra: Record<string, string> = {}): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
     const rows: Record<string, unknown>[] = [];
     for (let offset = 0; ; offset += PAGE_SIZE) {
       const page = await this.get(table, {
         sysparm_query: [query, "ORDERBYsys_id"].filter(Boolean).join("^"),
         sysparm_fields: fields,
         sysparm_limit: String(PAGE_SIZE),
-        sysparm_offset: String(offset)
+        sysparm_offset: String(offset),
+        ...extra
       });
       rows.push(...page);
       if (rows.length > limit) return { rows: rows.slice(0, limit), truncated: true };
@@ -148,6 +130,10 @@ export class ServiceNowClient {
     const warnings: string[] = [];
     let complete = true;
     const items = new Map<string, ConfigurationItem>();
+    const extraFields = [...new Set((settings.fieldMappings ?? []).map((mapping) => mapping.field))];
+    const ciFields = ["sys_id", "name", "short_description", "sys_class_name", ...extraFields].join(",");
+    // „all“ liefert je Feld Rohwert und Anzeigewert: Klasse und sys_id als Rohwert, Zusatzfelder lesbar.
+    const ciParams: Record<string, string> = extraFields.length > 0 ? { sysparm_display_value: "all" } : {};
     for (const { className } of settings.classMappings) {
       const remaining = settings.maxItems - items.size;
       if (remaining <= 0) {
@@ -155,7 +141,7 @@ export class ServiceNowClient {
         warnings.push(`Obergrenze von ${settings.maxItems} CIs erreicht – „${className}“ wurde nicht mehr gelesen.`);
         continue;
       }
-      const { rows, truncated } = await this.getAll(className, settings.filter, "sys_id,name,short_description,sys_class_name", remaining);
+      const { rows, truncated } = await this.getAll(className, settings.filter, ciFields, remaining, ciParams);
       if (truncated) {
         complete = false;
         warnings.push(`Obergrenze von ${settings.maxItems} CIs erreicht – bei „${className}“ wurden nicht alle gelesen.`);
@@ -163,7 +149,10 @@ export class ServiceNowClient {
       for (const row of rows) {
         const sysId = text(row.sys_id);
         if (!SYS_ID.test(sysId)) continue;
-        const item: ConfigurationItem = { sysId, name: text(row.name), description: text(row.short_description), className: text(row.sys_class_name) || className, mappedClass: className };
+        const fields = Object.fromEntries(extraFields.map((field) => [field, displayText(row[field])]));
+        const item: ConfigurationItem = {
+          id: sysId, name: displayText(row.name), description: displayText(row.short_description), className: text(row.sys_class_name) || className, mappedClass: className, fields
+        };
         const known = items.get(sysId);
         // Tabellen erben in ServiceNow: ein Linux-Server steht auch in cmdb_ci_server. Die genaueste Zuordnung gewinnt.
         if (!known || (known.mappedClass !== known.className && className === item.className)) items.set(sysId, item);
@@ -197,7 +186,7 @@ export class ServiceNowClient {
             // Nur Beziehungen zwischen CIs, die auch übernommen werden.
             if (!SYS_ID.test(sysId) || seen.has(sysId) || !relationType || !items.has(parent) || !items.has(child)) continue;
             seen.add(sysId);
-            relations.push({ sysId, parent, child, relationType });
+            relations.push({ id: sysId, parent, child, relationType });
           }
           if (truncated) {
             complete = false;
@@ -209,6 +198,14 @@ export class ServiceNowClient {
     }
     return { items: [...items.values()], relations, warnings, complete };
   }
+}
+
+/** Anzeigewert (bei sysparm_display_value=all), sonst wie text(). */
+function displayText(value: unknown): string {
+  if (value && typeof value === "object" && typeof (value as { display_value?: unknown }).display_value === "string") {
+    return ((value as { display_value: string }).display_value).trim();
+  }
+  return text(value);
 }
 
 function text(value: unknown): string {
