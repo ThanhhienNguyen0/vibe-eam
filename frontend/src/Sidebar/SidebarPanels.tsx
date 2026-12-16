@@ -29,6 +29,7 @@ import type {
   SidebarState,
   Viewpoint
 } from "./sidebarTypes";
+import { isFromServiceNow } from "../integrationApi";
 
 interface Props {
   selection: SidebarSelection | null;
@@ -1442,6 +1443,9 @@ function ComponentEditor({
         note="Meintest du das vorhandene Element? „Vorhandenes Element verwenden“ verwirft dieses neue. Sonst bitte oben den richtigen Typ wählen."
       />
       <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} onChange={(e) => set("externalId", e.target.value)} /></label>
+      {isFromServiceNow(draft.externalId) && (
+        <p className="source-hint" role="note"><span className="source-badge">ServiceNow</span> Stammt aus der CMDB. Name, Typ und Beschreibung werden beim nächsten Abgleich wieder aus ServiceNow übernommen.</p>
+      )}
       <label>Beschreibung<textarea value={draft.description} onChange={(e) => set("description", e.target.value)} /></label>
 
       {typeKeys.length > 0 && (
@@ -1564,6 +1568,9 @@ function ConnectionEditor({
         </div>
       </label>
       <label>Externe ID (optional)<input value={draft.externalId ?? ""} maxLength={200} onChange={(e) => set("externalId", e.target.value)} /></label>
+      {isFromServiceNow(draft.externalId) && (
+        <p className="source-hint" role="note"><span className="source-badge">ServiceNow</span> Stammt aus der CMDB. Typ, Quelle und Ziel werden beim nächsten Abgleich wieder aus ServiceNow übernommen.</p>
+      )}
       <label>Beschreibung<textarea value={draft.description} onChange={(e) => set("description", e.target.value)} /></label>
 
       <CustomPropertiesSection

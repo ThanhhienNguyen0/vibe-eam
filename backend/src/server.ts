@@ -8,6 +8,9 @@ import sidebarRouter from "./Sidebar/sidebarRoutes.js";
 import transferRouter from "./importExport/transferRoutes.js";
 import modelTransferRouter from "./modelTransfer/modelTransferRoutes.js";
 import { createAuthRouter } from "./auth/authRoutes.js";
+import { createIntegrationRouter } from "./integrations/integrationRoutes.js";
+import { createSecretBox, integrationSecret } from "./integrations/secretBox.js";
+import { startAutoSyncScheduler } from "./integrations/servicenow/servicenowSync.js";
 import { requireAuth } from "./auth/authMiddleware.js";
 import { AuthService, AuthHttpError, requireJwtSecret } from "./auth/authService.js";
 import { apiSecurity } from "./auth/routePolicies.js";
@@ -99,6 +102,7 @@ export function createApp(options: AppOptions): express.Express {
   app.use("/api/sidebar", transferRouter);
   app.use("/api/sidebar", modelTransferRouter);
   app.use("/api/sidebar", sidebarRouter);
+  app.use("/api/integrations", createIntegrationRouter({ secret: integrationSecret(options.jwtSecret) }));
 
   app.get("/api/model", async (_req, res, next) => {
   try {
@@ -232,6 +236,8 @@ export function startServer(environment: NodeJS.ProcessEnv = process.env): void 
   const port = Number(environment.PORT ?? 4000);
   requireDatabaseConfiguration(environment);
   const jwtSecret = requireJwtSecret(environment);
+  // #157: täglicher ServiceNow-Abgleich für Firmen, die ihn eingeschaltet haben.
+  startAutoSyncScheduler({ box: createSecretBox(integrationSecret(jwtSecret, environment)) });
   createApp({ jwtSecret }).listen(port, () => {
     console.log(`EAM backend listening on http://localhost:${port}`);
   });

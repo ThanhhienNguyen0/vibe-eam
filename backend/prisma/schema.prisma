@@ -21,6 +21,7 @@ model Company {
   auditLogEntries     AuditLogEntry[]
   catalogs            Catalog[]
   accessRoles         AccessRole[]
+  integrations        IntegrationConnection[]
   /// False until the starter catalogs were stored once (so deleted starters never reappear).
   catalogsInitialized Boolean              @default(false)
   /// Monotonic runtime revision for whole-company previews/imports. Not a model-format version.
@@ -373,4 +374,25 @@ model Catalog {
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([companyId, sortOrder])
+}
+
+/// Zugang zu einem Fremdsystem (#157, zuerst ServiceNow-CMDB). Ein Zugang je Firma und Art.
+/// Das Passwort liegt nur verschlüsselt vor (AES-256-GCM) und wird nie an den Browser gegeben.
+model IntegrationConnection {
+  id              String    @id @default(uuid())
+  companyId       String
+  kind            String
+  instanceUrl     String
+  username        String    @default("")
+  secretCipher    String    @default("")
+  /// Zuordnung (CI-Klassen → Komponententypen, Beziehungstypen → Verbindungstypen) und Filter.
+  settings        Json      @default("{}") @db.JsonB
+  lastSyncAt      DateTime?
+  lastSyncSummary Json?     @db.JsonB
+  version         Int       @default(1)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  company         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, kind])
 }

@@ -12,6 +12,8 @@ export interface AuthPrincipal {
   roleName: string;
   /** #152: effektive Rechte, bei jedem Request frisch aus der Rolle berechnet. */
   grants: GrantSet;
+  /** #157: Hintergrundaufgabe ohne Person (z. B. automatischer ServiceNow-Abgleich); so steht es im Protokoll. */
+  systemActor?: string;
 }
 
 const storage = new AsyncLocalStorage<AuthPrincipal>();

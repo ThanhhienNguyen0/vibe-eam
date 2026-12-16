@@ -1165,6 +1165,7 @@ export async function importMetamodelDefinition(input: unknown): Promise<Metamod
 
 function authenticatedAuditActor(): AuditActorInput {
   const principal = currentPrincipal();
+  if (principal?.systemActor) return { type: "system", label: principal.systemActor };
   return principal ? { type: "user", userId: principal.userId } : { type: "system", label: "System" };
 }
 

@@ -21,7 +21,7 @@ export function isRole(value: unknown): value is Role {
 export const RESOURCES = [
   "component", "connection", "diagram", "catalog", "folder",
   "componentType", "connectionType", "connectionRule", "viewpoint",
-  "import", "model", "audit", "users"
+  "import", "model", "audit", "users", "integration"
 ] as const;
 export type Resource = typeof RESOURCES[number];
 
@@ -48,7 +48,8 @@ export const RESOURCE_ACTIONS: Readonly<Record<Resource, readonly Action[]>> = {
   import: ["run"],
   model: ["import"],
   audit: ["read"],
-  users: ["manage"]
+  users: ["manage"],
+  integration: ["manage"]
 };
 
 /** Ressourcen, deren Rechte je Komponenten- bzw. Verbindungstyp vergeben werden können. */
@@ -194,7 +195,8 @@ export const RESOURCE_LABELS: Readonly<Record<Resource, string>> = {
   import: "Excel/CSV-Import",
   model: "Modell-/Metamodell-Import",
   audit: "Protokoll",
-  users: "Nutzer & Rollen"
+  users: "Nutzer & Rollen",
+  integration: "Integrationen"
 };
 
 const ACTION_VERBS: Readonly<Record<Action, string>> = {

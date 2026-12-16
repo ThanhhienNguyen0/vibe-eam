@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "//": "Produktions-Build ohne Tests und Test-Hilfen (z. B. nachgebauter ServiceNow-Server, #157). Typprüfung aller Dateien: tsconfig.json.",
+  "exclude": ["src/**/*.test.ts", "src/**/*.test-helper.ts", "src/integrations/servicenow/mockServiceNow.ts"]
+}

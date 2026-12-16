@@ -4889,3 +4889,45 @@ tr.attention td {
   .um-actions { justify-content: flex-start; }
   .um-users th, .um-users td { padding-left: 8px; padding-right: 8px; }
 }
+
+/* #157: Integrationen (ServiceNow-CMDB) */
+.integrations-view { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.integrations-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.integrations-head h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.integrations-head p { max-width: 760px; margin: 0; }
+.integrations-status { flex-shrink: 0; padding: 3px 10px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 700; }
+.integrations-status--ok { background: #dcfce7; color: #166534; }
+.integrations-meta { margin: 0; color: #475569; font-size: 13px; overflow-wrap: anywhere; }
+.integrations-grid { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.integrations-card { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px 14px; border: 1px solid #d8dee8; border-radius: 8px; background: #fff; }
+.integrations-card legend { padding: 0 4px; font-weight: 700; color: #172033; }
+.integrations-card label { display: grid; gap: 4px; font-size: 13px; color: #334155; }
+.integrations-card input, .integrations-card select { width: 100%; min-width: 0; box-sizing: border-box; }
+.integrations-map { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.integrations-map th { text-align: left; padding: 4px 6px 4px 0; color: #475569; font-weight: 600; }
+.integrations-map th:last-child { width: 34px; }
+.integrations-map td { padding: 3px 6px 3px 0; }
+.integrations-remove { display: inline-flex; padding: 5px; border: 1px solid transparent; background: transparent; color: #64748b; cursor: pointer; border-radius: 6px; }
+.integrations-remove:hover:not(:disabled) { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+.integrations-add { justify-self: start; display: inline-flex; align-items: center; gap: 4px; }
+.integrations-row { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 10px; }
+.integrations-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.integrations-sync h3 { margin: 0; }
+.integrations-sync .import-table-wrap { max-height: 420px; }
+.source-hint { margin: -4px 0 4px; font-size: 12px; color: #475569; line-height: 1.4; }
+.source-badge { display: inline-block; margin-right: 4px; padding: 1px 6px; border-radius: 999px; background: #e0f2fe; color: #075985; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em; }
+@media (max-width: 900px) {
+  .integrations-grid { grid-template-columns: minmax(0, 1fr); }
+  .integrations-head { flex-direction: column; }
+}
+.integrations-auth { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+.integrations-auth label, .integrations-card .integrations-auth label { display: inline-flex; align-items: center; gap: 6px; }
+.integrations-auth input, .integrations-check input { width: auto; }
+.integrations-card .integrations-check { display: flex; align-items: flex-start; gap: 8px; }
+.integrations-removals { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #fde68a; border-radius: 8px; background: #fffbeb; }
+.integrations-removals h4 { margin: 0; font-size: 14px; color: #92400e; }
+.integrations-removals p { margin: 0; }
+.integrations-removals ul { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 4px; max-height: 220px; overflow-y: auto; font-size: 13px; }
+.integrations-card .import-skip { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.integrations-card .import-skip input { width: auto; }
+.integrations-removals p.muted { font-size: 13px; }

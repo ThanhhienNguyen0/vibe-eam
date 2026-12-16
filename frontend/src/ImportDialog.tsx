@@ -19,9 +19,9 @@ function RowDetails({ row }: { row: PlannedRow }) {
       {row.errors.map((message) => <div key={message} className="import-error">{message}</div>)}
       {row.warnings.map((message) => <div key={message} className="import-warning">{message}</div>)}
       {row.changes.map((change) => (
-        <div key={change.field} className="import-change">
-          <strong>{change.field}:</strong> <span className="import-from">{change.from || "–"}</span> → <span>{change.to || "–"}</span>
-        </div>
+<div key={change.field} className="import-change">
+  <strong>{change.field}:</strong> <span className="import-from">{change.from || "–"}</span> → <span>{change.to || "–"}</span>
+</div>
       ))}
       {row.status === "new" && row.errors.length === 0 && row.warnings.length === 0 && <span className="muted">wird angelegt</span>}
       {row.status === "unchanged" && row.warnings.length === 0 && <span className="muted">keine Änderung</span>}
@@ -29,7 +29,67 @@ function RowDetails({ row }: { row: PlannedRow }) {
   );
 }
 
-export function describeImportResult(preview: ImportPreview): string {
+/** Vorschau eines Imports (Zusammenfassung, Filter, Tabelle). Gemeinsam für Datei-Import und ServiceNow-Abgleich (#157). */
+export function ImportPlanPreview({ preview, statusFilter, onStatusFilter, sheetLabels = SHEET_LABELS, showRowNumbers = true }: {
+  preview: Pick<ImportPreview, "summary" | "rows">;
+  statusFilter: RowStatus | "all";
+  onStatusFilter: (status: RowStatus | "all") => void;
+  sheetLabels?: Record<TransferSheet, string>;
+  showRowNumbers?: boolean;
+}) {
+  const visibleRows = useMemo(() => preview.rows
+    .filter((row) => statusFilter === "all" || row.status === statusFilter)
+    .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || a.sheet.localeCompare(b.sheet) || a.row - b.row), [preview, statusFilter]);
+  const sheets = (["elements", "relations"] as const).filter((sheet) => Object.values(preview.summary[sheet]).some((count) => count > 0));
+  return (
+    <>
+      <div className="import-summary">
+        {sheets.map((sheet) => (
+          <div key={sheet} className="import-summary-row">
+            <strong>{sheetLabels[sheet]}</strong>
+            {STATUS_ORDER.map((status) => (
+              <span key={status} className={`import-chip import-chip--${status}`}>{preview.summary[sheet][status]} {STATUS_LABELS[status]}</span>
+            ))}
+          </div>
+        ))}
+        {sheets.length === 0 && <p className="muted">Keine Datensätze gefunden.</p>}
+      </div>
+
+      {preview.rows.length > 0 && (
+        <>
+          <div className="import-filter" role="group" aria-label="Zeilen filtern">
+            {(["all", ...STATUS_ORDER] as const).map((status) => (
+              <button key={status} type="button" className={statusFilter === status ? "active" : undefined} onClick={() => onStatusFilter(status)}>
+                {status === "all" ? "Alle" : STATUS_LABELS[status]}
+              </button>
+            ))}
+          </div>
+          <div className="import-table-wrap">
+            <table className="catalog-table">
+              <thead><tr><th>Status</th><th>{showRowNumbers ? "Blatt" : "Art"}</th>{showRowNumbers && <th>Zeile</th>}<th>Eintrag</th><th>Details</th></tr></thead>
+              <tbody>
+                {visibleRows.slice(0, MAX_VISIBLE_ROWS).map((row) => (
+                  <tr key={`${row.sheet}-${row.row}`}>
+                    <td><span className={`import-chip import-chip--${row.status}`}>{STATUS_LABELS[row.status]}</span></td>
+                    <td>{sheetLabels[row.sheet]}</td>
+                    {showRowNumbers && <td className="catalog-num">{row.row}</td>}
+                    <td>{row.label}</td>
+                    <td><RowDetails row={row} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {visibleRows.length > MAX_VISIBLE_ROWS && (
+              <p className="catalog-empty">Es werden {MAX_VISIBLE_ROWS} von {visibleRows.length} Zeilen angezeigt. Fehler stehen zuerst.</p>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+export function describeImportResult(preview: Pick<ImportPreview, "summary">): string {
   const created = preview.summary.elements.new + preview.summary.relations.new;
   const changed = preview.summary.elements.changed + preview.summary.relations.changed;
   const skipped = preview.summary.elements.error + preview.summary.relations.error;
@@ -45,13 +105,6 @@ export default function ImportDialog({ onClose, onImported }: Props) {
   const [error, setError] = useState("");
   const [skipInvalid, setSkipInvalid] = useState(false);
   const [statusFilter, setStatusFilter] = useState<RowStatus | "all">("all");
-
-  const visibleRows = useMemo(() => {
-    if (!preview) return [];
-    return preview.rows
-      .filter((row) => statusFilter === "all" || row.status === statusFilter)
-      .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || a.sheet.localeCompare(b.sheet) || a.row - b.row);
-  }, [preview, statusFilter]);
 
   async function choose(selected: File | undefined) {
     if (!selected) return;
@@ -88,7 +141,6 @@ export default function ImportDialog({ onClose, onImported }: Props) {
   }
 
   const canCommit = preview !== null && result === null && !busy && (preview.canCommit || (preview.canCommitValidOnly && skipInvalid));
-  const sheets = (["elements", "relations"] as const).filter((sheet) => preview && Object.values(preview.summary[sheet]).some((count) => count > 0));
 
   return (
     <div className="import-backdrop" role="presentation" onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}>
@@ -133,48 +185,7 @@ export default function ImportDialog({ onClose, onImported }: Props) {
                 </div>
               )}
 
-              <div className="import-summary">
-                {sheets.map((sheet) => (
-                  <div key={sheet} className="import-summary-row">
-                    <strong>{SHEET_LABELS[sheet]}</strong>
-                    {STATUS_ORDER.map((status) => (
-                      <span key={status} className={`import-chip import-chip--${status}`}>{preview.summary[sheet][status]} {STATUS_LABELS[status]}</span>
-                    ))}
-                  </div>
-                ))}
-                {sheets.length === 0 && <p className="muted">Die Datei enthält keine Datenzeilen.</p>}
-              </div>
-
-              {preview.rows.length > 0 && (
-                <>
-                  <div className="import-filter" role="group" aria-label="Zeilen filtern">
-                    {(["all", ...STATUS_ORDER] as const).map((status) => (
-                      <button key={status} type="button" className={statusFilter === status ? "active" : undefined} onClick={() => setStatusFilter(status)}>
-                        {status === "all" ? "Alle" : STATUS_LABELS[status]}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="import-table-wrap">
-                    <table className="catalog-table">
-                      <thead><tr><th>Status</th><th>Blatt</th><th>Zeile</th><th>Eintrag</th><th>Details</th></tr></thead>
-                      <tbody>
-                        {visibleRows.slice(0, MAX_VISIBLE_ROWS).map((row) => (
-                          <tr key={`${row.sheet}-${row.row}`}>
-                            <td><span className={`import-chip import-chip--${row.status}`}>{STATUS_LABELS[row.status]}</span></td>
-                            <td>{SHEET_LABELS[row.sheet]}</td>
-                            <td className="catalog-num">{row.row}</td>
-                            <td>{row.label}</td>
-                            <td><RowDetails row={row} /></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {visibleRows.length > MAX_VISIBLE_ROWS && (
-                      <p className="catalog-empty">Es werden {MAX_VISIBLE_ROWS} von {visibleRows.length} Zeilen angezeigt. Fehler stehen zuerst.</p>
-                    )}
-                  </div>
-                </>
-              )}
+              <ImportPlanPreview preview={preview} statusFilter={statusFilter} onStatusFilter={setStatusFilter} />
 
               {!preview.canCommit && !preview.canCommitValidOnly && preview.errorCount === 0 && preview.fileErrors.length === 0 && result === null && (
                 <p className="import-note"><CheckCircle2 size={14} /> Keine Änderungen: Die Datei entspricht dem aktuellen Stand.</p>

@@ -118,7 +118,7 @@ describe("REQ-12 deep links: resolving against the model", () => {
 
 describe("#115 main areas and catalogs have their own address", () => {
   it("round-trips every main area and a catalog", () => {
-    for (const area of ["catalogs", "metamodel", "users", "audit"] as const) {
+    for (const area of ["catalogs", "metamodel", "users", "audit", "integrations"] as const) {
       const link: DeepLink = { kind: "area", area };
       expect(buildDeepLinkPath(link)).toBe(`/${area}`);
       expect(parseDeepLink(`/${area}`)).toEqual(link);
