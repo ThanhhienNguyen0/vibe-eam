@@ -1613,6 +1613,8 @@ tr.attention td {
   animation: sb-saved-in 160ms ease-out;
 }
 .sb-sidebar-notice > svg { flex: none; }
+/* UX-10: Die Meldung liegt kurz über den untersten Einträgen – Klicks gehen durch sie hindurch. */
+.sb-sidebar-notice { pointer-events: none; }
 .sb-sidebar-notice--danger { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
 @keyframes sb-saved-in { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) {
@@ -2815,6 +2817,21 @@ tr.attention td {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* UX-01: Lange Namen sprengen die Palette nicht – gekürzt mit „…“, voller Name im Tooltip. */
+.diagram-palette-list,
+.diagram-palette-group {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.diagram-palette-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ── Startansicht (Diagrammübersicht) ─────────────────────────────────────── */
@@ -4900,6 +4917,7 @@ tr.attention td {
 .int-header p { margin: 0; max-width: 760px; color: #475569; font-size: 14px; line-height: 1.5; }
 .int-pill { padding: 3px 10px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 700; }
 .int-pill--ok { background: #dcfce7; color: #166534; }
+.int-pill--warn { background: #fef3c7; color: #92400e; }
 
 .int-facts { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) minmax(0, 0.8fr); margin: 0; border: 1px solid #d8dee8; border-radius: 10px; background: #fff; overflow: hidden; }
 .int-facts > div { min-width: 0; padding: 10px 16px; border-left: 1px solid #e8edf3; }
@@ -4927,6 +4945,8 @@ tr.attention td {
 .int-help { color: #64748b; font-size: 12.5px; line-height: 1.4; }
 .int-input { width: 100%; min-width: 0; height: 36px; box-sizing: border-box; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #172033; font: inherit; font-size: 14px; }
 select.int-input { padding-right: 28px; }
+.int-input--error { border-color: #dc2626; box-shadow: 0 0 0 1px #dc2626; }
+.int-help--error { color: #b91c1c; }
 .int-input::placeholder { color: #94a3b8; }
 .int-input:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18); }
 .int-input:disabled { background: #f8fafc; color: #64748b; }
@@ -5033,6 +5053,7 @@ select.int-input { padding-right: 28px; }
 .int-provider-switch button.active { background: #fff; color: #172033; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
 .int-provider-switch button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
 .int-provider-state { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; }
+.int-provider-state--warn { background: #d97706; }
 
 /* „Andere CMDB“: wo im JSON die Daten stehen. */
 .int-source { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; padding-top: 16px; border-top: 1px solid #eef2f7; }

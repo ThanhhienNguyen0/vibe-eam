@@ -14,7 +14,7 @@ vi.mock("../Sidebar/sidebarStore.js", async (original) => ({
   getComponents: vi.fn(async () => []),
   addComponent: vi.fn(async (input: unknown) => input),
   addComponentType: vi.fn(async (input: unknown) => input),
-  getComponentTypes: vi.fn(async () => [])
+  getComponentTypes: vi.fn(async () => [{ id: "type", name: "Bestehender Typ", color: "#475569", icon: "box", description: "", customPropertyKeys: [] }])
 }));
 
 const secret = "req24-test-only-signing-secret-at-least-32-characters";
@@ -91,7 +91,10 @@ describe("RBAC policy and HTTP enforcement", () => {
     expect(meets(grantSet(SYSTEM_ROLE_GRANTS.Admin), "undefined:permission" as Requirement)).toBe(false);
     expect(isRole("__proto__")).toBe(false);
     app.post("/api/new-unclassified-write", (_req, res) => res.sendStatus(201));
-    expect((await request(app).post("/api/new-unclassified-write").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(403);
+    // Fail closed: eine Route ohne Richtlinie läuft nie – Angemeldete sehen 404 statt eines irreführenden 403 (SEC-04).
+    expect((await request(app).post("/api/new-unclassified-write").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(404);
+    expect((await request(app).post("/api/new-unclassified-write")).status).toBe(401);
+    expect((await request(app).put("/api/sidebar/components/x").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(405);
     repository.findUserById = async () => { throw new Error("database unavailable"); };
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await request(app).get("/api/auth/me").set("Authorization", `Bearer ${token("Admin")}`)).status).toBe(500);

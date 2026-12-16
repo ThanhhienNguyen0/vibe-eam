@@ -3,11 +3,11 @@ import { countErrors, planImport, type ImportPlan } from "../importExport/import
 import { deniedForCurrentPrincipal } from "../importExport/importAccess.js";
 import { readSidebarState, writeSidebarState } from "../Sidebar/sidebarStore.js";
 import { currentPrincipal, runWithPrincipal } from "../tenant.js";
-import { listConnectionsForScheduler, readIntegration, recordSync } from "./integrationStore.js";
+import { listConnectionsForScheduler, markIntegrationVerified, readIntegration, recordSync } from "./integrationStore.js";
 import type { SecretBox } from "./secretBox.js";
 import { IntegrationInputError, INTEGRATION_KINDS, compoundLabel, type FetchLike, type IntegrationKind, type IntegrationProvider } from "./provider.js";
 import { PROVIDERS } from "./providers.js";
-import { readStoredSettings } from "./settings.js";
+import { mappingIssues, readStoredSettings } from "./settings.js";
 import { snapshotHash, snapshotToImportFile } from "./mapping.js";
 import { planRemovals, type RemovalPlan } from "./removals.js";
 
@@ -64,10 +64,16 @@ export async function planSync(deps: SyncDeps, kind: IntegrationKind = "servicen
     throw new IntegrationInputError(`${provider.label} ist noch nicht eingerichtet. Eine Person mit dem Recht „Integrationen verwalten“ muss den Zugang hinterlegen.`, 409);
   }
   const settings = readStoredSettings(stored.settings);
+  // Fehlt ein zugeordneter Typ (z. B. gelöscht), ruht der Abgleich – sonst würde er still Einträge verwerfen.
+  const issues = mappingIssues(settings, await readSidebarState());
+  if (issues.length > 0) {
+    throw new IntegrationInputError(`Die Zuordnung ist unvollständig: ${issues.join(" ")} Bitte unter „CMDB Integration“ neu zuordnen und speichern.`, 409);
+  }
   const client = provider.createClient({
     instanceUrl: stored.instanceUrl, username: stored.username, password: deps.box.open(stored.secretCipher), authMode: settings.authMode
   }, deps.fetchImpl);
   const snapshot = await client.snapshot(settings);
+  if (!settings.verifiedAt) await markIntegrationVerified(kind);
   const state = await readSidebarState();
   const propertyKeys = new Map(state.componentTypes.map((type) => [type.id, new Set(type.customPropertyKeys ?? [])]));
   const file = snapshotToImportFile(snapshot, settings, propertyKeys, provider.externalPrefix);

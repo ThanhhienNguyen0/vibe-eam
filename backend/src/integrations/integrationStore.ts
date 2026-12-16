@@ -146,3 +146,20 @@ export async function listConnectionsForScheduler(kind: IntegrationKind): Promis
     select: { companyId: true, settings: true, lastSyncAt: true, lastSyncSummary: true }
   });
 }
+
+/**
+ * Merkt sich eine erfolgreiche Verbindung (Test oder Abgleich), ohne die Version zu erhöhen –
+ * ein offenes Formular bleibt so speicherbar.
+ */
+export async function markIntegrationVerified(kind: IntegrationKind, at = new Date()): Promise<void> {
+  const companyId = requireCompanyId();
+  await prisma().$transaction(async (tx) => {
+    const existing = await tx.integrationConnection.findUnique({ where: { companyId_kind: { companyId, kind } }, select: { settings: true } });
+    if (!existing) return;
+    const settings = (existing.settings && typeof existing.settings === "object" ? existing.settings : {}) as Record<string, unknown>;
+    await tx.integrationConnection.update({
+      where: { companyId_kind: { companyId, kind } },
+      data: { settings: { ...settings, verifiedAt: at.toISOString() } as Prisma.InputJsonValue }
+    });
+  });
+}

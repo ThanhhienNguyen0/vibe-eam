@@ -35,6 +35,8 @@ export interface ServiceNowSettings {
   maxItems: number;
   /** Nur bei „Andere CMDB“ (REST/JSON). */
   source?: RestSourceConfig;
+  /** Letzte erfolgreiche Verbindung mit genau diesem Zugang – setzt nur der Server. */
+  verifiedAt?: string;
 }
 
 export interface SyncSummary {
@@ -76,6 +78,30 @@ export interface ServiceNowConfig {
   syncHistory: SyncHistoryEntry[];
   canManage: boolean;
   canSync: boolean;
+  /** Was an der gespeicherten Zuordnung nicht mehr zum Metamodell passt (z. B. gelöschter Typ). */
+  mappingIssues?: string[];
+}
+
+export type IntegrationStatusTone = "off" | "warn" | "ok";
+
+/**
+ * SN-01/SN-03: „Eingerichtet“ erst, wenn die Verbindung mit diesem Zugang einmal funktioniert hat und die Zuordnung
+ * vollständig ist. Sonst „nicht geprüft“ bzw. „Zuordnung unvollständig“.
+ */
+export function integrationStatus(config: Pick<ServiceNowConfig, "configured" | "settings" | "lastSyncAt" | "mappingIssues"> | null | undefined): { label: string; tone: IntegrationStatusTone } {
+  if (!config?.configured) return { label: "Nicht eingerichtet", tone: "off" };
+  if ((config.mappingIssues ?? []).length > 0) return { label: "Zuordnung unvollständig", tone: "warn" };
+  if (!config.settings.verifiedAt && !config.lastSyncAt) return { label: "Gespeichert, nicht geprüft", tone: "warn" };
+  return { label: "Eingerichtet", tone: "ok" };
+}
+
+/** SN-05: Nur fachliche EAM-Typen lassen sich aus einer CMDB befüllen – keine BPMN-Elemente und keine abstrakten Typen. */
+export function isMappableComponentType(type: { isAbstract?: boolean; category?: string; layer?: string }): boolean {
+  return !type.isAbstract && type.category?.toUpperCase() !== "BPMN" && type.layer?.toUpperCase() !== "BPMN";
+}
+
+export function isMappableConnectionType(type: { category?: string }): boolean {
+  return type.category?.toUpperCase() !== "BPMN";
 }
 
 export interface ServiceNowForm {
@@ -104,9 +130,9 @@ export function integrationApiFor(kind: IntegrationKind) {
   return {
     get: () => apiRequest<ServiceNowConfig>(base),
     save: (form: ServiceNowForm, settings: ServiceNowSettings, version: number) =>
-      apiRequest<{ version: number }>(base, { method: "PUT", body: JSON.stringify({ ...form, settings, version }) }),
+      apiRequest<{ version: number; verificationError: string | null }>(base, { method: "PUT", body: JSON.stringify({ ...form, settings, version }) }),
     test: (form: ServiceNowForm, authMode: AuthMode, source?: RestSourceConfig) =>
-      apiRequest<{ ok: true; message: string }>(`${base}/test`, { method: "POST", body: JSON.stringify({ ...form, authMode, ...(source ? { source } : {}) }) }),
+      apiRequest<{ ok: true; message: string; verifiedAt: string | null }>(`${base}/test`, { method: "POST", body: JSON.stringify({ ...form, authMode, ...(source ? { source } : {}) }) }),
     preview: () => apiRequest<ServiceNowPreview>(`${base}/preview`, { method: "POST" }),
     commit: (preview: Pick<ServiceNowPreview, "dataRevision" | "sourceHash">, skipInvalid: boolean, removeMissing = false) => {
       const search = new URLSearchParams({ expectedRevision: String(preview.dataRevision), sourceHash: preview.sourceHash });

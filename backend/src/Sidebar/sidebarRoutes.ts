@@ -3,14 +3,18 @@ import { can, canRemove, deniedOwnText, deniedText, roleLabel, type Action, type
 import { AuthHttpError } from "../auth/authErrors.js";
 import { assertCan } from "../auth/access.js";
 import { currentPrincipal } from "../tenant.js";
-import type { Catalog, ComponentShape, ComponentType, ConnectionType, SidebarState } from "./sidebarTypes.js";
+import type { Catalog, ComponentShape, ComponentType, ConnectionRule, ConnectionType, SidebarState } from "./sidebarTypes.js";
 import { catalogColumnKeys } from "../catalog/catalogModel.js";
 import { parseFolderTree } from "./folderTree.js";
-import { connectionsInvalidAfterTypeChange, validateConnectionInstance, validateDiagram } from "./metamodelRules.js";
+import { connectionsInvalidAfterTypeChange, diagramsRejectingTypeChange, validateConnectionInstance, validateDiagram } from "./metamodelRules.js";
 import { checkElementName } from "./nameRules.js";
+import { rejectInvalidInput } from "./inputLimits.js";
 import { lockedComponentFields, lockedConnectionFields, managedPropertiesByType } from "../integrations/ownership.js";
 import { integrationKindOf } from "../integrations/mapping.js";
 import { INTEGRATION_KINDS, type IntegrationKind } from "../integrations/provider.js";
+import { PROVIDERS } from "../integrations/providers.js";
+import { readIntegration } from "../integrations/integrationStore.js";
+import { readStoredSettings } from "../integrations/settings.js";
 import { OptimisticLockError, ResourceNotFoundError } from "../persistence/databaseSidebarRepository.js";
 import {
   duplicateAuditEvent,
@@ -66,6 +70,7 @@ import {
 } from "./sidebarStore.js";
 
 const router = Router();
+router.use(rejectInvalidInput);
 
 /**
  * #152: Feinprüfung je Komponenten- bzw. Verbindungstyp (die Route hat nur grob geprüft).
@@ -103,6 +108,49 @@ async function requireRemoveRight(resource: "component" | "connection" | "diagra
 }
 
 const MAX_EXTERNAL_ID_LENGTH = 200;
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** Wo eine CMDB-Anbindung einen Typ verwendet, z. B. „ServiceNow (cmdb_ci_server, cmdb_ci_db_instance)“. */
+async function integrationReferences(kind: "component" | "connection", typeId: string): Promise<string[]> {
+  const references: string[] = [];
+  for (const integration of INTEGRATION_KINDS) {
+    const stored = await readIntegration(integration);
+    if (!stored) continue;
+    const settings = readStoredSettings(stored.settings);
+    const names = kind === "component"
+      ? settings.classMappings.filter((mapping) => mapping.componentTypeId === typeId).map((mapping) => mapping.className)
+      : settings.relationMappings.filter((mapping) => mapping.connectionTypeId === typeId).map((mapping) => mapping.relationType);
+    if (names.length > 0) references.push(`${PROVIDERS[integration].label} (${names.join(", ")})`);
+  }
+  return references;
+}
+
+/**
+ * LG-01/SN-03: Ein Typ, den noch Elemente oder eine CMDB-Zuordnung verwenden, wird nicht gelöscht – sonst verschwänden
+ * Komponenten, Verbindungen und Regeln still, und der Abgleich zeigte ins Leere. Antwort 409 mit den Fundstellen.
+ */
+async function typeInUse(kind: "component" | "connection", typeId: string, typeName: string) {
+  const state = await readSidebarState();
+  const elements = kind === "component"
+    ? state.components.filter((item) => item.componentTypeId === typeId).length
+    : state.connections.filter((item) => item.connectionTypeId === typeId).length;
+  const integrations = await integrationReferences(kind, typeId);
+  if (elements === 0 && integrations.length === 0) return null;
+  const parts = [
+    ...(elements > 0 ? [kind === "component" ? plural(elements, "Komponente", "Komponenten") : plural(elements, "Verbindung", "Verbindungen")] : []),
+    ...integrations.map((item) => `Zuordnung in ${item}`)
+  ];
+  const steps = [
+    ...(elements > 0 ? [kind === "component" ? "die Komponenten löschen oder einem anderen Typ zuweisen" : "die Verbindungen löschen oder ändern"] : []),
+    ...(integrations.length > 0 ? ["die Zuordnung unter „CMDB Integration“ ändern"] : [])
+  ];
+  return {
+    error: `„${typeName}“ wird noch verwendet: ${parts.join(", ")}. Bitte zuerst ${steps.join(" und ")}.`,
+    code: "TYPE_IN_USE",
+    usage: { elements, integrations }
+  };
+}
 
 /** REQ-02 for metamodel types: warn and audit (REQ-23 event in the same write), but never block. */
 function checkTypeNameDuplicates(
@@ -328,7 +376,7 @@ router.post("/component-types", async (req, res, next) => {
       isRequiredInViewpoint?: boolean;
       allowedInViewpointIds?: string[];
     };
-    if (!name?.trim()) return res.status(400).json({ error: "name is required." });
+    if (!name?.trim()) return res.status(400).json({ error: "Bitte einen Namen eingeben.", field: "name" });
     const check = checkTypeNameDuplicates("DUPLICATE_COMPONENT_TYPE", "component-type", await getComponentTypes(), name);
     const id = crypto.randomUUID();
     const ct = await addComponentType({
@@ -369,6 +417,10 @@ router.patch("/component-types/:id", async (req, res, next) => {
 
 router.delete("/component-types/:id", async (req, res, next) => {
   try {
+    const existing = (await getComponentTypes()).find((type) => type.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: "Diesen Komponenten-Typ gibt es nicht." });
+    const inUse = await typeInUse("component", existing.id, existing.name);
+    if (inUse) return res.status(409).json(inUse);
     const deleted = await deleteComponentType(req.params.id);
     if (!deleted) return res.status(404).json({ error: "Component type not found." });
     res.status(204).send();
@@ -414,7 +466,7 @@ router.post("/connection-types", async (req, res, next) => {
       requiredForTargetTypes?: string[];
       directionDescription?: string;
     };
-    if (!name?.trim()) return res.status(400).json({ error: "name is required." });
+    if (!name?.trim()) return res.status(400).json({ error: "Bitte einen Namen eingeben.", field: "name" });
     const check = checkTypeNameDuplicates("DUPLICATE_CONNECTION_TYPE", "connection-type", await getConnectionTypes(), name);
     const id = crypto.randomUUID();
     const ct = await addConnectionType({
@@ -455,6 +507,10 @@ router.patch("/connection-types/:id", async (req, res, next) => {
 
 router.delete("/connection-types/:id", async (req, res, next) => {
   try {
+    const existing = (await getConnectionTypes()).find((type) => type.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: "Diesen Verbindungs-Typ gibt es nicht." });
+    const inUse = await typeInUse("connection", existing.id, existing.name);
+    if (inUse) return res.status(409).json(inUse);
     const deleted = await deleteConnectionType(req.params.id);
     if (!deleted) return res.status(404).json({ error: "Connection type not found." });
     res.status(204).send();
@@ -463,7 +519,32 @@ router.delete("/connection-types/:id", async (req, res, next) => {
   }
 });
 
-// ── Components ───────────────────────────────────────────────────────────────
+// ── Connection Rules ─────────────────────────────────────────────────────────
+
+/** LG-06/LG-07: Regeln nur zwischen bestehenden Typen, ohne Widerspruch und ohne Doppelung. */
+function connectionRuleProblem(
+  state: SidebarState,
+  rule: Partial<Pick<ConnectionRule, "sourceComponentTypeId" | "connectionTypeId" | "targetComponentTypeId" | "allowed" | "required" | "minOccurrences" | "maxOccurrences">>,
+  excludeId?: string
+): { status: number; error: string; code: string } | null {
+  const bad = (error: string, code = "INVALID_CONNECTION_RULE") => ({ status: 400, error, code });
+  if (typeof rule.sourceComponentTypeId !== "string" || !state.componentTypes.some((type) => type.id === rule.sourceComponentTypeId)) return bad("Bitte einen bestehenden Quell-Komponententyp wählen.");
+  if (typeof rule.targetComponentTypeId !== "string" || !state.componentTypes.some((type) => type.id === rule.targetComponentTypeId)) return bad("Bitte einen bestehenden Ziel-Komponententyp wählen.");
+  if (typeof rule.connectionTypeId !== "string" || !state.connectionTypes.some((type) => type.id === rule.connectionTypeId)) return bad("Bitte einen bestehenden Verbindungstyp wählen.");
+  if (rule.allowed !== undefined && typeof rule.allowed !== "boolean") return bad("„Erlaubt“ muss ja oder nein sein.");
+  if (rule.required !== undefined && typeof rule.required !== "boolean") return bad("„Pflicht“ muss ja oder nein sein.");
+  if (rule.allowed === false && rule.required === true) return bad("Eine Verbindung kann nicht zugleich verboten und Pflicht sein.");
+  for (const value of [rule.minOccurrences, rule.maxOccurrences]) {
+    if (value !== undefined && value !== null && (!Number.isInteger(value) || (value as number) < 0)) return bad("Mindest- und Höchstanzahl müssen ganze Zahlen ab 0 sein.");
+  }
+  if (typeof rule.minOccurrences === "number" && typeof rule.maxOccurrences === "number" && rule.minOccurrences > rule.maxOccurrences) {
+    return bad("Die Mindestanzahl darf nicht größer als die Höchstanzahl sein.");
+  }
+  const duplicate = state.connectionRules.some((other) => other.id !== excludeId && other.sourceComponentTypeId === rule.sourceComponentTypeId
+    && other.connectionTypeId === rule.connectionTypeId && other.targetComponentTypeId === rule.targetComponentTypeId);
+  if (duplicate) return { status: 409, error: "Für diese Kombination aus Quelle, Verbindungstyp und Ziel gibt es bereits eine Regel.", code: "DUPLICATE_CONNECTION_RULE" };
+  return null;
+}
 
 router.get("/connection-rules", async (_req, res, next) => {
   try {
@@ -488,14 +569,13 @@ router.post("/connection-rules", async (req, res, next) => {
       minOccurrences?: number;
       maxOccurrences?: number;
     };
-    if (!sourceComponentTypeId) return res.status(400).json({ error: "sourceComponentTypeId is required." });
-    if (!connectionTypeId) return res.status(400).json({ error: "connectionTypeId is required." });
-    if (!targetComponentTypeId) return res.status(400).json({ error: "targetComponentTypeId is required." });
+    const problem = connectionRuleProblem(await readSidebarState(), { sourceComponentTypeId, connectionTypeId, targetComponentTypeId, allowed: allowed ?? true, required: required ?? false, minOccurrences, maxOccurrences });
+    if (problem) return res.status(problem.status).json({ error: problem.error, code: problem.code });
     const rule = await addConnectionRule({
       id: crypto.randomUUID(),
-      sourceComponentTypeId,
-      connectionTypeId,
-      targetComponentTypeId,
+      sourceComponentTypeId: sourceComponentTypeId!,
+      connectionTypeId: connectionTypeId!,
+      targetComponentTypeId: targetComponentTypeId!,
       allowed: allowed ?? true,
       required: required ?? false,
       severity: severity ?? "error",
@@ -513,6 +593,11 @@ router.post("/connection-rules", async (req, res, next) => {
 
 router.patch("/connection-rules/:id", async (req, res, next) => {
   try {
+    const state = await readSidebarState();
+    const existing = state.connectionRules.find((rule) => rule.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: "Diese Connection Rule gibt es nicht." });
+    const problem = connectionRuleProblem(state, { ...existing, ...(req.body as Partial<ConnectionRule>) }, existing.id);
+    if (problem) return res.status(problem.status).json({ error: problem.error, code: problem.code });
     const updated = await updateConnectionRule(req.params.id, req.body);
     if (!updated) return res.status(404).json({ error: "Connection rule not found." });
     res.json(updated);
@@ -562,7 +647,7 @@ router.post("/viewpoints", async (req, res, next) => {
       maxVisibleLayers?: number;
       purpose?: string;
     };
-    if (!name?.trim()) return res.status(400).json({ error: "name is required." });
+    if (!name?.trim()) return res.status(400).json({ error: "Bitte einen Namen eingeben.", field: "name" });
     const viewpoint = await addViewpoint({
       id: crypto.randomUUID(),
       name: name.trim(),
@@ -622,7 +707,11 @@ router.post("/components", async (req, res, next) => {
     };
     const checkedName = checkElementName(name, { acknowledgePlaceholder });
     if ("error" in checkedName) return res.status(400).json(checkedName);
-    if (!componentTypeId) return res.status(400).json({ error: "componentTypeId is required." });
+    if (!componentTypeId) return res.status(400).json({ error: "Bitte einen Komponenten-Typ wählen.", field: "componentTypeId" });
+    // LG-03/SEC-03: nur Typen des eigenen Mandanten – sonst entstünde ein unsichtbares Element.
+    if (!(await getComponentTypes()).some((type) => type.id === componentTypeId)) {
+      return res.status(400).json({ error: "Diesen Komponenten-Typ gibt es im aktiven Metamodell nicht.", code: "COMPONENT_TYPE_MISSING", field: "componentTypeId" });
+    }
     await requireTypedRight("component", "create", componentTypeId);
     const external = parseExternalId(externalId);
     if (external.error) return res.status(400).json({ error: external.error });
@@ -697,6 +786,14 @@ router.patch("/components/:id", async (req, res, next) => {
       if (!nextType) {
         return res.status(400).json({ error: "Diesen Komponenten-Typ gibt es im aktiven Metamodell nicht.", code: "COMPONENT_TYPE_MISSING", field: "componentTypeId" });
       }
+      const rejectingDiagrams = diagramsRejectingTypeChange(state, existing.id, nextType.id);
+      if (rejectingDiagrams.length > 0) {
+        return res.status(400).json({
+          error: `Der Typ kann nicht auf „${nextType.name}“ geändert werden: Im Viewpoint dieser Diagramme ist er nicht erlaubt: ${rejectingDiagrams.join("; ")}. Bitte die Komponente zuerst aus diesen Diagrammen entfernen.`,
+          code: "TYPE_CHANGE_VIEWPOINT_DENIED",
+          field: "componentTypeId"
+        });
+      }
       const invalidConnections = connectionsInvalidAfterTypeChange(state, existing.id, nextType.id);
       if (invalidConnections.length > 0) {
         const list = invalidConnections.map((item) => item.label).join("; ");
@@ -746,6 +843,20 @@ router.delete("/components/:id", async (req, res, next) => {
 
 // ── Connections ──────────────────────────────────────────────────────────────
 
+/** LG-05: dieselbe Beziehung (Quelle, Typ, Ziel) gibt es nur einmal – Duplikate lägen im Diagramm deckungsgleich übereinander. */
+function duplicateConnection(state: SidebarState, candidate: { id: string; sourceComponentId: string; targetComponentId: string; connectionTypeId: string }) {
+  const other = state.connections.find((item) => item.id !== candidate.id && item.sourceComponentId === candidate.sourceComponentId
+    && item.targetComponentId === candidate.targetComponentId && item.connectionTypeId === candidate.connectionTypeId);
+  if (!other) return null;
+  const name = (id: string) => state.components.find((item) => item.id === id)?.name ?? "?";
+  const type = state.connectionTypes.find((item) => item.id === candidate.connectionTypeId)?.name ?? "";
+  return {
+    error: `Die Verbindung „${name(candidate.sourceComponentId)} → ${name(candidate.targetComponentId)}“ (${type}) gibt es bereits.`,
+    code: "DUPLICATE_CONNECTION",
+    existingId: other.id
+  };
+}
+
 router.get("/connections", async (_req, res, next) => {
   try {
     res.json(await getConnections());
@@ -788,6 +899,8 @@ router.post("/connections", async (req, res, next) => {
     }
     const validation = validateConnectionInstance(candidate, state);
     if (!validation.valid) return res.status(400).json({ error: validation.errors[0]?.message ?? "Connection is not valid.", ...validation });
+    const duplicate = duplicateConnection(state, candidate);
+    if (duplicate) return res.status(409).json(duplicate);
     const conn = await addConnection(candidate);
     res.status(201).json(conn);
   } catch (err) {
@@ -823,6 +936,8 @@ router.patch("/connections/:id", async (req, res, next) => {
     const candidate = { ...existing, ...patch, id: req.params.id };
     const validation = validateConnectionInstance(candidate, state);
     if (!validation.valid) return res.status(400).json({ error: validation.errors[0]?.message ?? "Connection is not valid.", ...validation });
+    const duplicate = duplicateConnection(state, candidate);
+    if (duplicate) return res.status(409).json(duplicate);
     const updated = await updateConnection(req.params.id, patch, version);
     if (!updated) return res.status(404).json({ error: "Connection not found." });
     res.json(updated);

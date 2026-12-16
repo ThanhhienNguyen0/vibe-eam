@@ -55,6 +55,7 @@ vi.mock("./sidebarStore.js", async (original) => ({
   ...await original<typeof import("./sidebarStore.js")>(),
   readSidebarState: vi.fn(async () => structuredClone(state)),
   getComponents: vi.fn(async () => structuredClone(state.components)),
+  getComponentTypes: vi.fn(async () => structuredClone(state.componentTypes)),
   addComponent: store.addComponent,
   updateComponent: store.updateComponent,
   addDiagram: store.addDiagram,

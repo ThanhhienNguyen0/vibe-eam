@@ -134,7 +134,7 @@ describe.skipIf(!url)("#157 ServiceNow CMDB interface against real PostgreSQL", 
     expect((await sidebar(architect)).components).toHaveLength(before.components.length);
 
     expect((await api(architect).commit(`expectedRevision=${preview.body.dataRevision}`)).status).toBe(428);
-    expect((await api(architect).commit(`expectedRevision=${preview.body.dataRevision}&sourceHash=anders`)).body.code).toBe("SERVICENOW_SOURCE_CHANGED");
+    expect((await api(architect).commit(`expectedRevision=${preview.body.dataRevision}&sourceHash=anders`)).body.code).toBe("SOURCE_CHANGED");
     const commit = await api(architect).commit(`expectedRevision=${preview.body.dataRevision}&sourceHash=${preview.body.sourceHash}`);
     expect(commit.status).toBe(200);
     expect(commit.body.applied).toBe(true);
@@ -156,7 +156,7 @@ describe.skipIf(!url)("#157 ServiceNow CMDB interface against real PostgreSQL", 
     erp.name = "SAP S/4HANA Cloud";
     const stale = await api(architect).commit(`expectedRevision=${renamedPreview.body.dataRevision}&sourceHash=${renamedPreview.body.sourceHash}`);
     expect(stale.status).toBe(409);
-    expect(stale.body.code).toBe("SERVICENOW_SOURCE_CHANGED");
+    expect(stale.body.code).toBe("SOURCE_CHANGED");
     const fresh = await api(architect).preview();
     expect((await api(architect).commit(`expectedRevision=${fresh.body.dataRevision}&sourceHash=${fresh.body.sourceHash}`)).status).toBe(200);
     const renamed = (await sidebar(viewer)).components.filter((item) => item.externalId === `servicenow:${erp.sys_id}`);

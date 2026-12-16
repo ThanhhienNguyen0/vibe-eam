@@ -92,7 +92,7 @@ export class JiraAssetsClient implements SourceClient {
       });
     } catch (error) {
       const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-      throw new JiraAssetsError(timeout ? "Jira antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "Jira ist nicht erreichbar. Adresse und Netzwerk prüfen.", 504);
+      throw new JiraAssetsError(timeout ? "Jira antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "Jira ist nicht erreichbar. Adresse und Netzwerk prüfen.", timeout ? 504 : 502);
     }
     if (response.status === 401) throw new JiraAssetsError("Jira hat die Anmeldung abgelehnt. E-Mail-Adresse und API-Token prüfen.", 502);
     if (response.status === 403) throw new JiraAssetsError(`Dem Atlassian-Konto fehlt der Zugriff auf ${context} (Assets-Leserechte im Objektschema nötig).`, 502);

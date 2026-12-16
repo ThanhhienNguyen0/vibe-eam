@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { validateConnectionInstance } from "../Sidebar/metamodelRules.js";
+import { connectionsInvalidAfterTypeChange, diagramsRejectingTypeChange, validateConnectionInstance } from "../Sidebar/metamodelRules.js";
 import type {
   ComponentInstance,
   ComponentType,
@@ -278,9 +278,30 @@ function planElements(state: SidebarState, table: Table, newId: () => string, de
     }
     if (next.componentTypeId !== type.id) {
       const previous = typesById.get(next.componentTypeId)?.name ?? next.componentTypeId;
+      // LG-02: Ein Typwechsel darf keine Verbindung und kein Diagramm regelwidrig machen – sonst ist die Zeile fehlerhaft.
+      const invalidConnections = connectionsInvalidAfterTypeChange(state, existing.id, type.id);
+      const rejectingDiagrams = diagramsRejectingTypeChange(state, existing.id, type.id);
+      if (invalidConnections.length > 0 || rejectingDiagrams.length > 0) {
+        const typeErrors = [
+          ...(invalidConnections.length > 0
+            ? [`Der Typ kann nicht auf „${type.name}“ geändert werden: ${invalidConnections.length === 1 ? "diese Verbindung wäre" : `diese ${invalidConnections.length} Verbindungen wären`} laut Metamodell nicht mehr erlaubt: ${invalidConnections.map((item) => item.label).join("; ")}.`]
+            : []),
+          ...(rejectingDiagrams.length > 0
+            ? [`Der Typ „${type.name}“ ist im Viewpoint dieser Diagramme nicht erlaubt: ${rejectingDiagrams.join("; ")}.`]
+            : [])
+        ];
+        result.rows.push({ sheet: "elements", row: excelRow, status: "error", id: existing.id, label, changes: [], errors: typeErrors, warnings });
+        continue;
+      }
       changes.push({ field: "Typ", from: previous, to: type.name });
-      warnings.push("Der Typ ändert sich. Bestehende Verbindungen dieses Elements werden dabei nicht erneut geprüft.");
       next.componentTypeId = type.id;
+      // Eigenschaften, die der neue Typ nicht kennt, fallen weg (sonst hinge z. B. „version“ am Server).
+      const allowed = new Set(type.customPropertyKeys ?? []);
+      for (const key of Object.keys(next.properties)) {
+        if (allowed.has(key)) continue;
+        changes.push({ field: key, from: next.properties[key], to: "" });
+        delete next.properties[key];
+      }
     }
     if (index.description !== undefined && next.description !== description) {
       changes.push({ field: "Beschreibung", from: next.description, to: description });
