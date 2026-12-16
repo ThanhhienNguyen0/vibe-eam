@@ -646,7 +646,7 @@ router.post("/components", async (req, res, next) => {
   }
 });
 
-const SOURCE_LABELS: Record<IntegrationKind, string> = { servicenow: "ServiceNow", "jira-assets": "Jira Assets" };
+const SOURCE_LABELS: Record<IntegrationKind, string> = { servicenow: "ServiceNow", "jira-assets": "Jira Assets", rest: "der angebundenen CMDB" };
 function sourceKindOf(externalId: string | undefined): IntegrationKind | undefined {
   const kind = integrationKindOf(externalId);
   return (INTEGRATION_KINDS as readonly string[]).includes(kind ?? "") ? kind as IntegrationKind : undefined;

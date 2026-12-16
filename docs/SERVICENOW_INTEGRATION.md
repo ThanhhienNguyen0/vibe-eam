@@ -1,6 +1,6 @@
 # ServiceNow-CMDB-Schnittstelle (#157)
 
-> Die Schnittstelle ist allgemein gebaut: Vorschau, Übernahme, Entfernen, Feld-Zuordnung, Schreibschutz, Verlauf und automatischer Abgleich gelten für jedes angebundene System. Als zweites System ist **Jira Service Management Assets** angebunden, siehe [JIRA_ASSETS_INTEGRATION.md](JIRA_ASSETS_INTEGRATION.md). Unter *Integrationen* schaltet man oben zwischen den Systemen um.
+> Die Schnittstelle ist allgemein gebaut: Vorschau, Übernahme, Entfernen, Feld-Zuordnung, Schreibschutz, Verlauf und automatischer Abgleich gelten für jedes angebundene System. Außerdem angebunden: **Jira Service Management Assets** ([JIRA_ASSETS_INTEGRATION.md](JIRA_ASSETS_INTEGRATION.md)) und **jede andere CMDB per REST/JSON** ([REST_CMDB_INTEGRATION.md](REST_CMDB_INTEGRATION.md)). Unter *CMDB Integration* schaltet man oben zwischen den Systemen um.
 
 ## Wozu?
 
@@ -21,7 +21,7 @@ Die CMDB in ServiceNow ist die führende Quelle für den technischen Bestand: An
   - Angehängte Verbindungen (auch selbst angelegte) und Diagramm-Einträge verschwinden dann mit.
   - Nötig ist das volle Löschrecht am Typ; „Eigene löschen“ reicht nicht, weil der Abgleich die Elemente angelegt hat.
   - Zum Schutz vor Massenlöschen ist Entfernen gesperrt, wenn eine Obergrenze erreicht wurde oder ServiceNow gar keine CIs geliefert hat (z. B. Tippfehler im Filter).
-- **Täglicher automatischer Abgleich (optional).** Läuft einmal pro Tag im Backend. Er übernimmt nur gültige Einträge und entfernt nie etwas. Im Protokoll steht er als „ServiceNow-Abgleich (automatisch)“. Schlägt er fehl, zeigt die Seite *Integrationen* den Grund; nach einer Stunde wird es erneut versucht.
+- **Täglicher automatischer Abgleich (optional).** Läuft einmal pro Tag im Backend. Er übernimmt nur gültige Einträge und entfernt nie etwas. Im Protokoll steht er als „ServiceNow-Abgleich (automatisch)“. Schlägt er fehl, zeigt die Seite *CMDB Integration* den Grund; nach einer Stunde wird es erneut versucht.
 - **Übernahme nur mit unverändertem Stand.** Die Vorschau liefert einen Fingerabdruck der gelesenen Daten. Hat sich zwischen Vorschau und Übernahme etwas in ServiceNow oder im Modell geändert, lehnt der Server mit 409 ab. Dann bitte die Vorschau neu laden.
 
 ## Einrichtung
@@ -48,7 +48,7 @@ Getestet am 16.12.2026 mit einer Entwickler-Instanz und deren Demo-Daten (Integr
 
 ### 2. Im EAM
 
-1. Als Admin unter **Integrationen** die Anmeldeart wählen und **Verbindung testen** klicken:
+1. Als Admin unter **CMDB Integration** die Anmeldeart wählen und **Verbindung testen** klicken:
    - **Benutzer & Passwort:** Adresse, Benutzer und Passwort eintragen.
    - **OAuth (Client Credentials):** In ServiceNow unter *System OAuth → Application Registry* einen OAuth-Client anlegen und ihm einen Benutzer mit Leserechten zuordnen. Die Systemeigenschaft `glide.oauth.inbound.client.credential.grant_type.enabled` muss auf `true` stehen. Im EAM Client-ID und Client-Secret eintragen.
 2. **Zuordnung** prüfen:
@@ -98,7 +98,7 @@ Der Server lehnt Änderungen daran ab (409, `MANAGED_BY_SOURCE_SYSTEM`, mit `sou
 
 ### Verlauf und Fehlerhinweis
 
-Jeder Abgleich (manuell oder automatisch) und jeder fehlgeschlagene automatische Versuch landet im Verlauf. Gespeichert werden die letzten 20, mit Zeitpunkt, Auslöser und Ergebnis. Ist der letzte Versuch fehlgeschlagen, zeigt der Reiter „Integrationen“ einen roten Punkt.
+Jeder Abgleich (manuell oder automatisch) und jeder fehlgeschlagene automatische Versuch landet im Verlauf. Gespeichert werden die letzten 20, mit Zeitpunkt, Auslöser und Ergebnis. Ist der letzte Versuch fehlgeschlagen, zeigt der Reiter „CMDB Integration“ einen roten Punkt.
 
 ## Sicherheit
 
@@ -140,7 +140,7 @@ Automatische Tests:
 
 ## API
 
-Die gleichen Pfade gibt es für Jira Assets unter `/api/integrations/jira-assets`.
+Die gleichen Pfade gibt es für Jira Assets unter `/api/integrations/jira-assets` und für andere CMDBs unter `/api/integrations/rest`.
 
 | Methode | Pfad | Recht |
 |---|---|---|

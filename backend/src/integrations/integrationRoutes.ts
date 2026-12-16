@@ -12,7 +12,7 @@ import { applySync, planSync } from "./sync.js";
 
 /**
  * Schnittstellen zu Quellsystemen (#157), eingehängt unter /api/integrations. Nur lesend:
- * Quellsystem → EAM. :provider ist „servicenow“ oder „jira-assets“. Jede Route steht zusätzlich in ROUTE_POLICIES.
+ * Quellsystem → EAM. :provider ist „servicenow“, „jira-assets“ oder „rest“ (beliebige CMDB per REST/JSON). Jede Route steht zusätzlich in ROUTE_POLICIES.
  *   GET  /:provider           Einstellungen (ohne Passwort; Benutzername nur für Verwaltende)
  *   PUT  /:provider           Einstellungen speichern            (integration:manage)
  *   POST /:provider/test      Verbindung prüfen                  (integration:manage)
@@ -54,13 +54,16 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
   async function credentialsFrom(provider: IntegrationProvider, body: Record<string, unknown>, authMode: AuthMode) {
     const instanceUrl = provider.normalizeInstanceUrl(body.instanceUrl, environment);
     const username = text(body.username);
-    const who = authMode === "oauth" ? "die Client-ID des OAuth-Clients" : provider.credentialLabels.account;
+    const labels = provider.credentialLabels;
+    const who = authMode === "oauth" ? "die Client-ID des OAuth-Clients" : authMode === "token" ? labels.tokenAccount ?? labels.account : labels.account;
+    const secretLabel = authMode === "oauth" ? "das Client-Secret" : authMode === "token" ? labels.tokenSecret ?? labels.secret : labels.secret;
     if (!username || username.length > MAX_USERNAME) throw new IntegrationInputError(`Bitte ${who} angeben.`);
+    provider.checkCredentials?.({ username, authMode });
     const password = typeof body.password === "string" ? body.password : "";
     if (password.length > MAX_PASSWORD) throw new IntegrationInputError("Das Passwort ist zu lang.");
     const stored = await readIntegration(provider.kind);
     if (password) return { instanceUrl, username, password, authMode, stored, passwordChanged: true };
-    if (!stored?.secretCipher) throw new IntegrationInputError(`Bitte ${authMode === "oauth" ? "das Client-Secret" : provider.credentialLabels.secret} eingeben.`);
+    if (!stored?.secretCipher) throw new IntegrationInputError(`Bitte ${secretLabel} eingeben.`);
     // Sonst ließe sich das gespeicherte Geheimnis an eine andere Instanz schicken.
     if (stored.instanceUrl !== instanceUrl || stored.username !== username || readStoredSettings(stored.settings).authMode !== authMode) {
       throw new IntegrationInputError("Adresse, Anmeldeart oder Benutzer wurden geändert – bitte das Passwort bzw. Secret neu eingeben.");
@@ -69,9 +72,10 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
   }
 
   const authModeOf = (provider: IntegrationProvider, value: unknown): AuthMode => {
-    if (value === undefined || value === "basic") return "basic";
-    if (value === "oauth" && provider.supportsOAuth) return "oauth";
-    throw new IntegrationInputError("Unbekannte Anmeldeart.");
+    if (value === undefined) return provider.authModes[0];
+    const mode = provider.authModes.find((item) => item === value);
+    if (!mode) throw new IntegrationInputError("Unbekannte Anmeldeart.");
+    return mode;
   };
 
   router.get("/:provider", async (req, res, next) => {
@@ -81,11 +85,7 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
       const principal = currentPrincipal();
       const canManage = !!principal && can(principal.grants, "integration", "manage");
       const stored = await readIntegration(provider.kind);
-      // Beim allerersten Laden einer neuen Firma legt ein paralleler Request evtl. gerade das Startmodell an.
-      const state = await readSidebarState().catch(async (error: unknown) => {
-        if (error instanceof OptimisticLockError) return readSidebarState();
-        throw error;
-      });
+      const state = await readSidebarState();
       res.json({
         configured: !!stored,
         version: stored?.version ?? 0,
@@ -130,7 +130,8 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
           relationMappings: settings.relationMappings.length,
           fieldMappings: settings.fieldMappings.map((mapping) => `${mapping.field} → ${mapping.property}`),
           filter: settings.filter,
-          maxItems: settings.maxItems
+          maxItems: settings.maxItems,
+          ...(settings.source ? { itemsPath: settings.source.itemsPath, relationsPath: settings.source.relationsPath } : {})
         }
       });
       res.json({ version: saved.version, instanceUrl: saved.instanceUrl, username: saved.username, hasPassword: true, settings });
@@ -144,7 +145,8 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
       const provider = providerOf(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
       const { instanceUrl, username, password, authMode } = await credentialsFrom(provider, body, authModeOf(provider, body.authMode));
-      await provider.createClient({ instanceUrl, username, password, authMode }, options.fetchImpl).test();
+      const source = provider.parseSource ? provider.parseSource(body.source) : undefined;
+      await provider.createClient({ instanceUrl, username, password, authMode }, options.fetchImpl).test({ source });
       res.json({ ok: true, message: "Verbindung erfolgreich: Anmeldung und Lesezugriff auf die CMDB funktionieren." });
     } catch (error) {
       next(error);

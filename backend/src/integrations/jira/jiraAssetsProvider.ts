@@ -56,7 +56,7 @@ export const jiraAssetsProvider: IntegrationProvider = {
   kind: "jira-assets",
   label: "Jira Assets",
   externalPrefix: "jira-assets:",
-  supportsOAuth: false,
+  authModes: ["basic"],
   credentialLabels: { account: "die E-Mail-Adresse des Atlassian-Kontos", secret: "den API-Token" },
   rules: JIRA_ASSETS_RULES,
   normalizeInstanceUrl: normalizeJiraUrl,

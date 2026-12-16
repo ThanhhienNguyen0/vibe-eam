@@ -19,7 +19,7 @@ Beziehungen werden nur übernommen, wenn beide Enden im Abgleich enthalten sind.
 ## Einrichtung
 
 1. **In Atlassian:** Ein Konto mit Leserechten auf die gewünschten Objektschemata. Unter id.atlassian.com → Sicherheit → „API-Token erstellen“.
-2. **Im EAM:** *Integrationen* → oben auf **Jira Assets** umschalten → Adresse der Jira-Seite, E-Mail-Adresse und API-Token eintragen → „Verbindung testen“ → Zuordnung prüfen → speichern → Vorschau → übernehmen.
+2. **Im EAM:** *CMDB Integration* → oben auf **Jira Assets** umschalten → Adresse der Jira-Seite, E-Mail-Adresse und API-Token eintragen → „Verbindung testen“ → Zuordnung prüfen → speichern → Vorschau → übernehmen.
 
 Die Workspace-ID wird automatisch über `GET /rest/servicedeskapi/assets/workspace` ermittelt.
 

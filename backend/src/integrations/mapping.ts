@@ -11,7 +11,7 @@ export const RELATION_MARK = "rel:";
 export const EXTERNAL_PREFIX = "servicenow:";
 export const RELATION_PREFIX = `${EXTERNAL_PREFIX}${RELATION_MARK}`;
 /** Präfixe aller Anbieter – hier statt in der Anbieterliste, damit das Modell-Backend nichts von Clients laden muss. */
-export const EXTERNAL_PREFIXES: Record<string, string> = { servicenow: "servicenow:", "jira-assets": "jira-assets:" };
+export const EXTERNAL_PREFIXES: Record<string, string> = { servicenow: "servicenow:", "jira-assets": "jira-assets:", rest: "rest-cmdb:" };
 
 export function ciExternalId(sysId: string, prefix = EXTERNAL_PREFIX): string {
   return `${prefix}${sysId}`;

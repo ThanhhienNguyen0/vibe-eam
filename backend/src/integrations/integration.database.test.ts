@@ -10,6 +10,7 @@ import { MOCK_OAUTH, startMockServiceNow, type MockServiceNow } from "./servicen
 import { createSecretBox, integrationSecret } from "./secretBox.js";
 import { runDueAutoSyncs } from "./sync.js";
 import { MOCK_JIRA, startMockJiraAssets, type MockJiraAssets } from "./jira/mockJiraAssets.js";
+import { MOCK_REST, startMockRestCmdb, type MockRestCmdb } from "./rest/mockRestCmdb.js";
 
 // Runs only against an isolated req24_test_ database.
 const url = process.env.TEST_DATABASE_URL;
@@ -22,18 +23,24 @@ const password = "integration-local-test-only-password";
 const SN_PASSWORD = "geheim-123";
 let mock: MockServiceNow;
 let jira: MockJiraAssets;
+let rest: MockRestCmdb;
 const previousAllowed = process.env.SERVICENOW_ALLOWED_ORIGINS;
 const previousJiraAllowed = process.env.JIRA_ALLOWED_ORIGINS;
+const previousRestAllowed = process.env.REST_CMDB_ALLOWED_ORIGINS;
 
 beforeAll(async () => {
   mock = await startMockServiceNow();
   jira = await startMockJiraAssets();
   process.env.SERVICENOW_ALLOWED_ORIGINS = mock.url;
   process.env.JIRA_ALLOWED_ORIGINS = jira.url;
+  rest = await startMockRestCmdb();
+  process.env.REST_CMDB_ALLOWED_ORIGINS = rest.url;
 });
 afterAll(async () => {
   process.env.SERVICENOW_ALLOWED_ORIGINS = previousAllowed;
   process.env.JIRA_ALLOWED_ORIGINS = previousJiraAllowed;
+  process.env.REST_CMDB_ALLOWED_ORIGINS = previousRestAllowed;
+  await rest.close();
   await mock.close();
   await jira.close();
   await prisma.$disconnect();
@@ -319,5 +326,59 @@ describe.skipIf(!url)("#157 ServiceNow CMDB interface against real PostgreSQL", 
     const audit = await prisma.auditLogEntry.findFirstOrThrow({ where: { companyId: admin.companyId, action: "import.jira-assets" } });
     expect(audit.summary).toMatch(/^Jira-Assets-Abgleich/);
     expect((await jiraApi(admin.token).get()).body.syncHistory[0]).toMatchObject({ succeeded: true, created: 8 });
+  });
+
+  it("lets the model and all integration settings load in parallel on the very first visit of a new company", async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const admin = await registerCompany();
+      const paths = ["/api/sidebar", "/api/integrations/servicenow", "/api/integrations/jira-assets", "/api/integrations/rest", "/api/sidebar"];
+      const responses = await Promise.all(paths.map((path) => request(app).get(path).set("Authorization", `Bearer ${admin.token}`)));
+      expect(responses.map((response) => response.status)).toEqual(paths.map(() => 200));
+    }
+  });
+
+  it("connects any other CMDB via REST/JSON with token login, refusing internal addresses", async () => {
+    const admin = await registerCompany();
+    const restApi = (token: string) => ({
+      get: () => request(app).get("/api/integrations/rest").set("Authorization", `Bearer ${token}`),
+      put: (body: Record<string, unknown>) => request(app).put("/api/integrations/rest").set("Authorization", `Bearer ${token}`).send(body),
+      test: (body: Record<string, unknown>) => request(app).post("/api/integrations/rest/test").set("Authorization", `Bearer ${token}`).send(body),
+      preview: () => request(app).post("/api/integrations/rest/preview").set("Authorization", `Bearer ${token}`),
+      commit: (query: string) => request(app).post(`/api/integrations/rest/commit?${query}`).set("Authorization", `Bearer ${token}`)
+    });
+    const initial = await restApi(admin.token).get();
+    expect(initial.body).toMatchObject({ configured: false, settings: { authMode: "token", source: { itemsPath: "/api/cis" } } });
+    const settings = { ...initial.body.settings, fieldMappings: [...initial.body.settings.fieldMappings.filter((item: { field: string }) => item.field !== "environment"), { field: "attributes.environment", property: "environment" }] };
+    const form = { instanceUrl: rest.url, username: "Authorization", password: MOCK_REST.token, settings, version: 0 };
+
+    // Interne Adressen und unsichere Header sind gesperrt.
+    for (const instanceUrl of ["https://169.254.169.254", "https://localhost", "http://cmdb.example.com"]) {
+      const refused = await restApi(admin.token).test({ ...form, instanceUrl, authMode: "token", source: settings.source });
+      expect(refused.status, instanceUrl).toBe(400);
+    }
+    expect((await restApi(admin.token).test({ ...form, username: "Host", authMode: "token", source: settings.source })).status).toBe(400);
+    expect((await restApi(admin.token).test({ ...form, password: "falsch", authMode: "token", source: settings.source })).body.error).toMatch(/Anmeldung abgelehnt/);
+    const tested = await restApi(admin.token).test({ ...form, authMode: "token", source: settings.source });
+    expect(tested.status).toBe(200);
+    expect((await restApi(admin.token).put({ ...form, settings: { ...settings, source: { ...settings.source, itemsPath: "//evil" } } })).status).toBe(400);
+    expect((await restApi(admin.token).put(form)).status).toBe(200);
+    const stored = await prisma.integrationConnection.findFirstOrThrow({ where: { companyId: admin.companyId, kind: "rest" } });
+    expect(stored.secretCipher).not.toContain(MOCK_REST.token);
+
+    const preview = await restApi(admin.token).preview();
+    expect(preview.status).toBe(200);
+    expect(preview.body.source).toEqual({ items: 5, relations: 3 });
+    expect((await restApi(admin.token).commit(`expectedRevision=${preview.body.dataRevision}&sourceHash=${preview.body.sourceHash}`)).status).toBe(200);
+    const model = await sidebar(admin.token);
+    const erp = model.components.find((item) => item.externalId === "rest-cmdb:app-1")!;
+    expect(erp.properties).toMatchObject({ owner: "Anna Becker", version: "S/4HANA 2023" });
+    expect(model.components.find((item) => item.externalId === "rest-cmdb:srv-1")?.properties).toMatchObject({ environment: "Production" });
+
+    const locked = await request(app).patch(`/api/sidebar/components/${erp.id}`).set("Authorization", `Bearer ${admin.token}`)
+      .set("If-Match", String(erp.version ?? 1)).send({ name: "Mein ERP" });
+    expect(locked.status).toBe(409);
+    expect(locked.body).toMatchObject({ code: "MANAGED_BY_SOURCE_SYSTEM", source: "rest" });
+    const audit = await prisma.auditLogEntry.findFirstOrThrow({ where: { companyId: admin.companyId, action: "import.rest" } });
+    expect(audit.summary).toMatch(/^REST-CMDB-Abgleich/);
   });
 });

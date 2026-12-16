@@ -4,10 +4,35 @@ import type { SidebarState } from "../Sidebar/sidebarTypes.js";
  * Gemeinsame Sprache aller Quellsysteme (#157): ein Anbieter liefert Einträge und Beziehungen in diesem Format,
  * der Rest (Zuordnung, Vorschau, Übernahme, Entfernen, Schreibschutz, Verlauf, Zeitplan) ist für alle gleich.
  */
-export type IntegrationKind = "servicenow" | "jira-assets";
-export const INTEGRATION_KINDS: readonly IntegrationKind[] = ["servicenow", "jira-assets"];
+export type IntegrationKind = "servicenow" | "jira-assets" | "rest";
+export const INTEGRATION_KINDS: readonly IntegrationKind[] = ["servicenow", "jira-assets", "rest"];
 
-export type AuthMode = "basic" | "oauth";
+/** basic = Benutzer/Passwort; oauth = OAuth Client Credentials; token = API-Schlüssel in einem Header. */
+export type AuthMode = "basic" | "oauth" | "token";
+export const AUTH_MODES: readonly AuthMode[] = ["basic", "oauth", "token"];
+
+/**
+ * Wie eine beliebige CMDB per REST/JSON gelesen wird („Andere“). Pfade relativ zur Basisadresse,
+ * Felder als Punkt-Pfad im JSON (z. B. „attributes.owner.name“).
+ */
+export interface RestSourceConfig {
+  /** GET-Pfad der Einträge, z. B. „/api/v1/cis?limit=100“. */
+  itemsPath: string;
+  /** Wo im JSON die Liste steht, z. B. „data“; leer = Antwort ist selbst die Liste. */
+  itemsList: string;
+  idField: string;
+  nameField: string;
+  classField: string;
+  descriptionField: string;
+  /** Punkt-Pfad zur Adresse der nächsten Seite (z. B. „links.next“); leer = keine Seiten. */
+  nextField: string;
+  /** Eigener GET-Pfad für Beziehungen; leer = keine Beziehungen. */
+  relationsPath: string;
+  relationsList: string;
+  relationFromField: string;
+  relationToField: string;
+  relationTypeField: string;
+}
 
 export interface ClassMapping { className: string; componentTypeId: string }
 export interface RelationMapping { relationType: string; connectionTypeId: string }
@@ -15,7 +40,7 @@ export interface RelationMapping { relationType: string; connectionTypeId: strin
 export interface FieldMapping { field: string; property: string }
 
 export interface IntegrationSettings {
-  /** basic = Benutzer/Passwort bzw. E-Mail/API-Token; oauth = OAuth Client Credentials (nur wo unterstützt). */
+  /** basic = Benutzer/Passwort bzw. E-Mail/API-Token; oauth/token nur wo unterstützt. */
   authMode: AuthMode;
   /** Täglicher automatischer Abgleich: übernimmt nur gültige Einträge, entfernt nie etwas. */
   autoSync: boolean;
@@ -26,6 +51,8 @@ export interface IntegrationSettings {
   filter: string;
   /** Obergrenze je Abgleich, schützt beide Systeme vor Riesenmengen. */
   maxItems: number;
+  /** Nur bei frei konfigurierbaren Quellen (REST/JSON). */
+  source?: RestSourceConfig;
 }
 
 export interface SourceCredentials {
@@ -61,8 +88,8 @@ export interface SourceSnapshot {
 }
 
 export interface SourceClient {
-  /** Anmeldung und Leserecht prüfen. */
-  test(): Promise<void>;
+  /** Anmeldung und Leserecht prüfen (frei konfigurierbare Quellen brauchen dazu ihre Quellkonfiguration). */
+  test(settings?: Pick<IntegrationSettings, "source">): Promise<void>;
   snapshot(settings: IntegrationSettings): Promise<SourceSnapshot>;
 }
 
@@ -104,9 +131,14 @@ export interface IntegrationProvider {
   label: string;
   /** Präfix der Externen ID, z. B. „servicenow:“; Beziehungen zusätzlich „rel:“. */
   externalPrefix: string;
-  supportsOAuth: boolean;
+  /** Erlaubte Anmeldearten, die erste ist Standard. */
+  authModes: readonly AuthMode[];
   /** Für Fehlermeldungen: „den Benutzernamen des ServiceNow-Integrationskontos“, „das Passwort“ … */
-  credentialLabels: { account: string; secret: string };
+  credentialLabels: { account: string; secret: string; tokenAccount?: string; tokenSecret?: string };
+  /** Zusätzliche Prüfung der Zugangsdaten (z. B. erlaubter Header-Name). */
+  checkCredentials?(credentials: { username: string; authMode: AuthMode }): void;
+  /** Quellkonfiguration prüfen – nur bei frei konfigurierbaren Quellen. */
+  parseSource?(raw: unknown): RestSourceConfig;
   rules: MappingRules;
   normalizeInstanceUrl(raw: unknown, environment?: NodeJS.ProcessEnv): string;
   defaultSettings(state: Pick<SidebarState, "componentTypes" | "connectionTypes">): IntegrationSettings;

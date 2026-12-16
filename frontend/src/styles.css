@@ -5033,3 +5033,13 @@ select.int-input { padding-right: 28px; }
 .int-provider-switch button.active { background: #fff; color: #172033; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
 .int-provider-switch button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 1px; }
 .int-provider-state { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; }
+
+/* „Andere CMDB“: wo im JSON die Daten stehen. */
+.int-source { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; padding-top: 16px; border-top: 1px solid #eef2f7; }
+.int-source-group { margin: 0; padding: 0; border: 0; min-width: 0; }
+.int-source-group legend { padding: 0; margin-bottom: 10px; color: #172033; font-size: 13.5px; font-weight: 700; }
+.int-form--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.int-input--mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.int-source code { padding: 1px 4px; border-radius: 4px; background: #f1f5f9; font-size: 12px; }
+@media (max-width: 1100px) { .int-form--3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+@media (max-width: 820px) { .int-form--3 { grid-template-columns: minmax(0, 1fr); } }

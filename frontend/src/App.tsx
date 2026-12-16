@@ -279,7 +279,8 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   }, [currentUserId, user.id]);
   const serviceNow = useIntegrationInfo("servicenow");
   const jiraAssets = useIntegrationInfo("jira-assets");
-  const integrationFailed = !!serviceNow?.lastSyncSummary?.error || !!jiraAssets?.lastSyncSummary?.error;
+  const restCmdb = useIntegrationInfo("rest");
+  const integrationFailed = [serviceNow, jiraAssets, restCmdb].some((info) => !!info?.lastSyncSummary?.error);
 
   /** Öffnet, was ein Link beschreibt – oder erklärt verständlich, warum das nicht geht. */
   const applyLink = useCallback((link: DeepLink) => {
@@ -505,7 +506,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
           {canReadAudit && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "audit" ? " active" : ""}`} onClick={() => switchArea("audit")}><ScrollText size={14} /> Protokoll</button>}
           {canOpenIntegrations && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "integrations" ? " active" : ""}`} onClick={() => switchArea("integrations")}
             title={integrationFailed ? "Der letzte ServiceNow-Abgleich ist fehlgeschlagen" : undefined}>
-            <Plug size={14} /> Integrationen
+            <Plug size={14} /> CMDB Integration
             {integrationFailed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
           </button>}
         </nav>

@@ -7,7 +7,7 @@ export const servicenowProvider: IntegrationProvider = {
   kind: "servicenow",
   label: "ServiceNow",
   externalPrefix: "servicenow:",
-  supportsOAuth: true,
+  authModes: ["basic", "oauth"],
   credentialLabels: { account: "den Benutzernamen des ServiceNow-Integrationskontos", secret: "das Passwort" },
   rules: SERVICENOW_RULES,
   normalizeInstanceUrl,

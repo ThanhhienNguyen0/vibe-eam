@@ -33,6 +33,7 @@ services:
       # #157: nur für Tests/Proxys – zusätzliche erlaubte ServiceNow-Adressen (kommagetrennt).
       SERVICENOW_ALLOWED_ORIGINS: ${SERVICENOW_ALLOWED_ORIGINS:-}
       JIRA_ALLOWED_ORIGINS: ${JIRA_ALLOWED_ORIGINS:-}
+      REST_CMDB_ALLOWED_ORIGINS: ${REST_CMDB_ALLOWED_ORIGINS:-}
     depends_on:
       postgres:
         condition: service_healthy

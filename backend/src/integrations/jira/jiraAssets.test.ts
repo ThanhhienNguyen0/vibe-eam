@@ -47,7 +47,7 @@ describe("Jira Assets settings", () => {
   it("is registered as a provider with its own external id prefix", () => {
     expect(providerFor("jira-assets")).toBe(jiraAssetsProvider);
     expect(providerFor("constructor")).toBeUndefined();
-    expect(Object.keys(PROVIDERS)).toEqual(["servicenow", "jira-assets"]);
+    expect(Object.keys(PROVIDERS)).toEqual(["servicenow", "jira-assets", "rest"]);
     expect(integrationKindOf("jira-assets:101")).toBe("jira-assets");
     expect(integrationKindOf("servicenow:abc")).toBe("servicenow");
     expect(integrationKindOf("SAP-4711")).toBeUndefined();

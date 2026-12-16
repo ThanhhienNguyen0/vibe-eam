@@ -7,7 +7,23 @@ export interface ClassMapping { className: string; componentTypeId: string }
 export interface RelationMapping { relationType: string; connectionTypeId: string }
 /** Feld eines CIs (z. B. owned_by) → Eigenschaft im EAM (z. B. owner). */
 export interface FieldMapping { field: string; property: string }
-export type AuthMode = "basic" | "oauth";
+export type AuthMode = "basic" | "oauth" | "token";
+
+/** „Andere CMDB“: wo im JSON die Einträge und Beziehungen stehen (Pfade relativ zur Basisadresse, Felder als Punkt-Pfad). */
+export interface RestSourceConfig {
+  itemsPath: string;
+  itemsList: string;
+  idField: string;
+  nameField: string;
+  classField: string;
+  descriptionField: string;
+  nextField: string;
+  relationsPath: string;
+  relationsList: string;
+  relationFromField: string;
+  relationToField: string;
+  relationTypeField: string;
+}
 
 export interface ServiceNowSettings {
   authMode: AuthMode;
@@ -17,6 +33,8 @@ export interface ServiceNowSettings {
   fieldMappings: FieldMapping[];
   filter: string;
   maxItems: number;
+  /** Nur bei „Andere CMDB“ (REST/JSON). */
+  source?: RestSourceConfig;
 }
 
 export interface SyncSummary {
@@ -78,8 +96,8 @@ export interface ServiceNowPreview extends Omit<ImportPreview, "fileName" | "for
 }
 
 /** #157: angebundene Quellsysteme. */
-export type IntegrationKind = "servicenow" | "jira-assets";
-export const INTEGRATION_KINDS: IntegrationKind[] = ["servicenow", "jira-assets"];
+export type IntegrationKind = "servicenow" | "jira-assets" | "rest";
+export const INTEGRATION_KINDS: IntegrationKind[] = ["servicenow", "jira-assets", "rest"];
 
 export function integrationApiFor(kind: IntegrationKind) {
   const base = `${API_ROOT}/integrations/${kind}`;
@@ -87,8 +105,8 @@ export function integrationApiFor(kind: IntegrationKind) {
     get: () => apiRequest<ServiceNowConfig>(base),
     save: (form: ServiceNowForm, settings: ServiceNowSettings, version: number) =>
       apiRequest<{ version: number }>(base, { method: "PUT", body: JSON.stringify({ ...form, settings, version }) }),
-    test: (form: ServiceNowForm, authMode: AuthMode) =>
-      apiRequest<{ ok: true; message: string }>(`${base}/test`, { method: "POST", body: JSON.stringify({ ...form, authMode }) }),
+    test: (form: ServiceNowForm, authMode: AuthMode, source?: RestSourceConfig) =>
+      apiRequest<{ ok: true; message: string }>(`${base}/test`, { method: "POST", body: JSON.stringify({ ...form, authMode, ...(source ? { source } : {}) }) }),
     preview: () => apiRequest<ServiceNowPreview>(`${base}/preview`, { method: "POST" }),
     commit: (preview: Pick<ServiceNowPreview, "dataRevision" | "sourceHash">, skipInvalid: boolean, removeMissing = false) => {
       const search = new URLSearchParams({ expectedRevision: String(preview.dataRevision), sourceHash: preview.sourceHash });
@@ -107,7 +125,12 @@ export interface ProviderMeta {
   compound: string;
   title: string;
   description: string;
-  supportsOAuth: boolean;
+  /** Kurzname im Umschalter. */
+  tabLabel: string;
+  /** Erlaubte Anmeldearten; mehr als eine → Umschalter. */
+  authModes: AuthMode[];
+  /** Kurzbezeichnung der Adresse in der Übersicht („Instanz“, „Jira-Seite“ …). */
+  instanceShort: string;
   instanceLabel: string;
   urlPlaceholder: string;
   accountLabel: string;
@@ -164,8 +187,10 @@ export const PROVIDERS: Record<IntegrationKind, ProviderMeta> = {
     label: "ServiceNow",
     compound: "ServiceNow",
     title: "ServiceNow CMDB",
+    tabLabel: "ServiceNow",
+    instanceShort: "Instanz",
     description: "Übernimmt Anwendungen, Server, Datenbanken und ihre Abhängigkeiten aus der CMDB. Die Schnittstelle liest nur – in ServiceNow ändert sich nichts. Bereits übernommene Elemente werden wiedererkannt und aktualisiert.",
-    supportsOAuth: true,
+    authModes: ["basic", "oauth"],
     instanceLabel: "Adresse der Instanz",
     urlPlaceholder: "https://firma.service-now.com",
     accountLabel: "Benutzer (Integrationskonto, nur Leserechte)",
@@ -205,8 +230,10 @@ export const PROVIDERS: Record<IntegrationKind, ProviderMeta> = {
     label: "Jira Assets",
     compound: "Jira-Assets",
     title: "Jira Service Management Assets",
+    tabLabel: "Jira Assets",
+    instanceShort: "Jira-Seite",
     description: "Übernimmt Objekte (z. B. Anwendungen und Server) und ihre Referenzen aus Assets, der CMDB in Jira Service Management. Die Schnittstelle liest nur – in Jira ändert sich nichts. Bereits übernommene Elemente werden wiedererkannt und aktualisiert.",
-    supportsOAuth: false,
+    authModes: ["basic"],
     instanceLabel: "Adresse der Jira-Seite",
     urlPlaceholder: "https://firma.atlassian.net",
     accountLabel: "E-Mail-Adresse (Atlassian-Konto)",
@@ -241,6 +268,46 @@ export const PROVIDERS: Record<IntegrationKind, ProviderMeta> = {
       if (!base || relation || !/^\d{1,20}$/.test(id)) return null;
       return `${base}/jira/servicedesk/assets/object/${id}`;
     }
+  },
+  rest: {
+    kind: "rest",
+    label: "REST-CMDB",
+    compound: "REST-CMDB",
+    title: "Andere CMDB (REST/JSON)",
+    tabLabel: "Andere",
+    description: "Für jede CMDB, die ihre Einträge als JSON über eine REST-Schnittstelle ausliefert (z. B. iTop, i-doit, Device42 oder ein eigener Export). Du legst fest, wo Liste, ID, Name und Klasse im JSON stehen. Die Schnittstelle liest nur.",
+    authModes: ["token", "basic"],
+    instanceShort: "Adresse",
+    instanceLabel: "Basisadresse der CMDB",
+    urlPlaceholder: "https://cmdb.firma.de/api",
+    accountLabel: "Benutzer (nur Leserechte)",
+    secret: { label: "Passwort", nominative: "Das Passwort", accusative: "das Passwort" },
+    connectionHint: "Nur HTTPS. Adressen im internen Netz sind aus Sicherheitsgründen gesperrt – eine CMDB im eigenen Netz muss der Betrieb freigeben (REST_CMDB_ALLOWED_ORIGINS).",
+    mappingHint: "Welche Klassen (Wert im Feld „Klasse“) werden zu welchen Typen im EAM? Groß-/Kleinschreibung egal. Felder sind Punkt-Pfade im JSON, z. B. attributes.owner.",
+    classColumn: "Klasse in der CMDB",
+    classAria: "Klasse",
+    classPlaceholder: "z. B. Server",
+    addClass: "Klasse hinzufügen",
+    classHeading: "Klassen",
+    relationColumn: "Beziehungstyp in der CMDB",
+    relationAria: "Beziehungstyp",
+    relationPlaceholder: "z. B. depends_on",
+    addRelation: "Beziehungstyp hinzufügen",
+    relationHeading: "Beziehungstypen",
+    fieldColumn: "Feld im JSON (Punkt-Pfad)",
+    fieldAria: "Feld im JSON",
+    fieldPlaceholder: "z. B. attributes.owner",
+    addField: "Feld hinzufügen",
+    filterLabel: "Zusätzliche Abfrageparameter (optional)",
+    filterPlaceholder: "z. B. status=active",
+    filterHelp: "Werden an die erste Abfrage der Einträge angehängt, z. B. status=active&env=prod.",
+    itemsWord: "Einträge",
+    classSuggestions: ["Application", "Server", "Virtual Machine", "Database", "Service"],
+    relationSuggestions: ["depends_on", "runs_on", "connected_to", "uses"],
+    fieldSuggestions: ["owner", "version", "environment", "attributes.owner", "attributes.environment"],
+    externalPrefix: "rest-cmdb:",
+    // Keine allgemeine Adresse für Einzeleinträge bekannt.
+    recordUrl: () => null
   }
 };
 

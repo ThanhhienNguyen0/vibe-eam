@@ -73,5 +73,5 @@ export function defaultSettings(state: Pick<SidebarState, "componentTypes" | "co
 
 /** Prüft die Einstellungen mit den ServiceNow-Regeln. */
 export function parseSettings(input: unknown, state: Pick<SidebarState, "componentTypes" | "connectionTypes">): IntegrationSettings {
-  return parseGenericSettings(input, state, { rules: SERVICENOW_RULES, supportsOAuth: true });
+  return parseGenericSettings(input, state, { rules: SERVICENOW_RULES, authModes: ["basic", "oauth"] });
 }

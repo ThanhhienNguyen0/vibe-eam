@@ -7,7 +7,9 @@ import {
   integrationApiFor,
   refreshIntegrationInfo,
   useIntegrationInfo,
+  type AuthMode,
   type IntegrationKind,
+  type RestSourceConfig,
   type SyncHistoryEntry,
   type ServiceNowConfig,
   type ServiceNowForm,
@@ -37,6 +39,24 @@ function formatDate(value: string | null | undefined): string {
   if (!value) return "";
   return new Date(value).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
 }
+
+const AUTH_MODE_LABELS: Record<AuthMode, string> = { basic: "Benutzer & Passwort", oauth: "OAuth (Client Credentials)", token: "API-Schlüssel (Header)" };
+
+/** Felder der Datenquelle („Andere CMDB“): Beschriftung, Beispiel, Pflicht? */
+const SOURCE_FIELDS: Array<{ key: keyof RestSourceConfig; label: string; placeholder: string; group: "items" | "relations" }> = [
+  { key: "itemsPath", label: "Pfad der Einträge", placeholder: "/api/cis", group: "items" },
+  { key: "itemsList", label: "Liste im JSON", placeholder: "data (leer = Antwort ist die Liste)", group: "items" },
+  { key: "idField", label: "Feld: ID", placeholder: "id", group: "items" },
+  { key: "nameField", label: "Feld: Name", placeholder: "name", group: "items" },
+  { key: "classField", label: "Feld: Klasse", placeholder: "type", group: "items" },
+  { key: "descriptionField", label: "Feld: Beschreibung", placeholder: "description (optional)", group: "items" },
+  { key: "nextField", label: "Feld: nächste Seite", placeholder: "links.next (optional)", group: "items" },
+  { key: "relationsPath", label: "Pfad der Beziehungen", placeholder: "/api/relations (optional)", group: "relations" },
+  { key: "relationsList", label: "Liste im JSON", placeholder: "data", group: "relations" },
+  { key: "relationFromField", label: "Feld: Quelle (ID)", placeholder: "source", group: "relations" },
+  { key: "relationToField", label: "Feld: Ziel (ID)", placeholder: "target", group: "relations" },
+  { key: "relationTypeField", label: "Feld: Typ", placeholder: "type", group: "relations" }
+];
 
 /** Unterschied zwischen Formular und gespeichertem Stand (Passwort zählt, sobald etwas eingegeben ist). */
 export function integrationDirty(config: ServiceNowConfig | null, form: ServiceNowForm, settings: ServiceNowSettings | null): boolean {
@@ -181,7 +201,9 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
   const dirty = integrationDirty(config, form, settings);
   const canManage = !!config?.canManage;
   const oauth = settings?.authMode === "oauth";
-  const secret = oauth ? { label: "Client-Secret", nominative: "Das Client-Secret", accusative: "das Client-Secret" } : meta.secret;
+  const token = settings?.authMode === "token";
+  const secret = oauth ? { label: "Client-Secret", nominative: "Das Client-Secret", accusative: "das Client-Secret" }
+    : token ? { label: "API-Schlüssel", nominative: "Der API-Schlüssel", accusative: "den API-Schlüssel" } : meta.secret;
   const missingPassword = !!config && !!settings && (!config.hasPassword || form.instanceUrl.trim() !== config.instanceUrl
     || form.username.trim() !== config.username || settings.authMode !== config.settings.authMode) && !form.password;
 
@@ -218,7 +240,7 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
     setBusy("test");
     setTestNotice(null);
     try {
-      const response = await integrationApi.test({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings?.authMode ?? "basic");
+      const response = await integrationApi.test({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings?.authMode ?? "basic", settings?.source);
       setTestNotice({ tone: "ok", text: response.message });
     } catch (cause) {
       setTestNotice({ tone: "error", text: message(cause, "Der Verbindungstest ist fehlgeschlagen.") });
@@ -266,7 +288,7 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
   const updateSettings = (change: Partial<ServiceNowSettings>) => setSettings((current) => (current ? { ...current, ...change } : current));
 
   if (loadError) return <section className="home-view integrations-view"><div className="int-page">{switcher}<div className="error-banner" role="alert">{loadError}</div></div></section>;
-  if (!config || !settings) return <section className="home-view integrations-view"><div className="int-page">{switcher}<p className="muted">Lade Integrationen…</p></div></section>;
+  if (!config || !settings) return <section className="home-view integrations-view"><div className="int-page">{switcher}<p className="muted">Lade CMDB Integration…</p></div></section>;
 
   const locked = busy !== "";
   const canPreview = config.canSync && config.configured && !dirty && !locked;
@@ -285,7 +307,7 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
     : "Noch kein Abgleich";
 
   return (
-    <section className="home-view integrations-view" aria-label="Integrationen">
+    <section className="home-view integrations-view" aria-label="CMDB Integration">
       <div className="int-page">
         {switcher}
         <header className="int-header">
@@ -303,7 +325,7 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
 
         {config.configured && (
           <dl className="int-facts">
-            <div><dt>{kind === "jira-assets" ? "Jira-Seite" : "Instanz"}</dt><dd title={config.instanceUrl}>{config.instanceUrl}</dd></div>
+            <div><dt>{meta.instanceShort}</dt><dd title={config.instanceUrl}>{config.instanceUrl}</dd></div>
             <div><dt>Letzter Abgleich</dt><dd>{lastSyncText}</dd></div>
             <div><dt>Automatischer Abgleich</dt><dd>{config.settings.autoSync ? "Täglich" : "Aus"}</dd></div>
           </dl>
@@ -334,24 +356,24 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
                   <input className="int-input" value={form.instanceUrl} placeholder={meta.urlPlaceholder} disabled={locked}
                     onChange={(event) => setForm({ ...form, instanceUrl: event.target.value })} />
                 </label>
-                {meta.supportsOAuth && (
-                <div className="int-field int-span-2">
-                  <span className="int-label" id="sn-auth-label">Anmeldung</span>
-                  <div className="int-segmented" role="radiogroup" aria-labelledby="sn-auth-label">
-                    <label className={!oauth ? "active" : undefined}>
-                      <input type="radio" name="sn-auth" checked={!oauth} disabled={locked} onChange={() => updateSettings({ authMode: "basic" })} />
-                      Benutzer &amp; Passwort
-                    </label>
-                    <label className={oauth ? "active" : undefined}>
-                      <input type="radio" name="sn-auth" checked={oauth} disabled={locked} onChange={() => updateSettings({ authMode: "oauth" })} />
-                      OAuth (Client Credentials)
-                    </label>
+                {meta.authModes.length > 1 && (
+                  <div className="int-field int-span-2">
+                    <span className="int-label" id="sn-auth-label">Anmeldung</span>
+                    <div className="int-segmented" role="radiogroup" aria-labelledby="sn-auth-label">
+                      {meta.authModes.map((mode) => (
+                        <label key={mode} className={settings.authMode === mode ? "active" : undefined}>
+                          <input type="radio" name="sn-auth" checked={settings.authMode === mode} disabled={locked} onChange={() => updateSettings({ authMode: mode })} />
+                          {AUTH_MODE_LABELS[mode]}
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
                 )}
                 <label className="int-field">
-                  <span className="int-label">{oauth ? "Client-ID (OAuth-Anwendung in ServiceNow)" : meta.accountLabel}</span>
-                  <input className="int-input" value={form.username} autoComplete="off" disabled={locked} onChange={(event) => setForm({ ...form, username: event.target.value })} />
+                  <span className="int-label">{oauth ? "Client-ID (OAuth-Anwendung in ServiceNow)" : token ? "Header-Name" : meta.accountLabel}</span>
+                  <input className="int-input" value={form.username} autoComplete="off" disabled={locked} placeholder={token ? "Authorization oder X-API-Key" : undefined}
+                    onChange={(event) => setForm({ ...form, username: event.target.value })} />
+                  {token && <small className="int-help">Bei „Authorization“ wird „Bearer“ automatisch vorangestellt.</small>}
                 </label>
                 <label className="int-field">
                   <span className="int-label">{secret.label}</span>
@@ -366,6 +388,28 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
                   />
                 </label>
               </div>
+              {settings.source && (
+                <div className="int-source">
+                  {(["items", "relations"] as const).map((group) => (
+                    <fieldset key={group} className="int-source-group">
+                      <legend>{group === "items" ? "Datenquelle: Einträge" : "Datenquelle: Beziehungen (optional)"}</legend>
+                      <div className="int-form int-form--3">
+                        {SOURCE_FIELDS.filter((field) => field.group === group).map((field) => (
+                          <label className="int-field" key={field.key}>
+                            <span className="int-label">{field.label}</span>
+                            <input className="int-input int-input--mono" value={settings.source![field.key]} placeholder={field.placeholder} disabled={locked} spellCheck={false}
+                              onChange={(event) => updateSettings({ source: { ...settings.source!, [field.key]: event.target.value } })} />
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                  ))}
+                  <p className="int-help">
+                    Pfade hängen an die Basisadresse an. Felder sind Punkt-Pfade im JSON, z. B. <code>attributes.owner.name</code>.
+                    Objekte wie <code>{"{ \"name\": \"Anna\" }"}</code> werden als Name übernommen. Seiten folgen dem Feld „nächste Seite“, solange es auf dieselbe Adresse zeigt.
+                  </p>
+                </div>
+              )}
             </StepCard>
 
             <StepCard step={2} title="Zuordnung" hint={meta.mappingHint}>
@@ -626,7 +670,7 @@ function ProviderTab({ kind, active, onSelect }: { kind: IntegrationKind; active
   const failed = !!info?.lastSyncSummary?.error;
   return (
     <button type="button" className={active ? "active" : undefined} aria-pressed={active} onClick={onSelect}>
-      {PROVIDERS[kind].label}
+      {PROVIDERS[kind].tabLabel}
       {info?.configured && <span className="int-provider-state" aria-label="eingerichtet" role="img" />}
       {failed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
     </button>

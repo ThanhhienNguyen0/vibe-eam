@@ -24,7 +24,7 @@ import {
   extractMetamodelDefinition,
   validateMetamodelDefinition
 } from "./metamodelConfig.js";
-import { databaseSidebarRepository } from "../persistence/databaseSidebarRepository.js";
+import { OptimisticLockError, databaseSidebarRepository } from "../persistence/databaseSidebarRepository.js";
 import {
   addConnectionToDiagramState,
   assertValidConnectionEndpoints,
@@ -1083,17 +1083,26 @@ export async function readSidebarState(): Promise<SidebarState> {
   }
 
   const initial = buildInitialSidebarStateForCompany(companyId);
-  const stored = await databaseSidebarRepository().write(initial, companyId, {
-    actor: { type: "system", label: "Systeminitialisierung" },
-    beforeState: null,
-    event: {
-      action: "system.initialize",
-      entityType: "model",
-      entityId: companyId,
-      summary: "Initiales Unternehmensmodell gespeichert."
-    }
-  });
-  return structuredClone(stored);
+  try {
+    const stored = await databaseSidebarRepository().write(initial, companyId, {
+      actor: { type: "system", label: "Systeminitialisierung" },
+      beforeState: null,
+      event: {
+        action: "system.initialize",
+        entityType: "model",
+        entityId: companyId,
+        summary: "Initiales Unternehmensmodell gespeichert."
+      }
+    });
+    return structuredClone(stored);
+  } catch (error) {
+    // Beim ersten Laden einer neuen Firma legen parallele Anfragen (Modell, Integrationen …) gleichzeitig das
+    // Startmodell an. Wer verliert, liest einfach das gespeicherte – ein GET soll dafür keinen Konflikt melden.
+    if (!(error instanceof OptimisticLockError)) throw error;
+    const winner = await databaseSidebarRepository().read(companyId);
+    if (!winner) throw error;
+    return structuredClone(winner.catalogs === undefined ? normalizeSidebarStateForCompany(winner, companyId) : winner as SidebarState);
+  }
 }
 
 // Read-only seed source for db:seed and db:migrate-json; runtime data lives in PostgreSQL only.

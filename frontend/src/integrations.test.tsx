@@ -37,6 +37,7 @@ describe("#157 ServiceNow integration in the UI", () => {
   it("marks components that come from a source system in the detail panel", () => {
     expect(sourceOf("servicenow:0123456789abcdef0123456789abcdef")?.kind).toBe("servicenow");
     expect(sourceOf("jira-assets:101")?.kind).toBe("jira-assets");
+    expect(sourceOf("rest-cmdb:app-1")?.kind).toBe("rest");
     expect(sourceOf("SAP-4711")).toBeUndefined();
     const state: SidebarState = {
       metamodel: { id: "mm", name: "Test", description: "", version: "1", isActive: true, createdAt: "", updatedAt: "" },
@@ -66,6 +67,7 @@ describe("#157 ServiceNow integration in the UI", () => {
     expect(sourceLink("https://firma.atlassian.net", "jira-assets:101")).toBe("https://firma.atlassian.net/jira/servicedesk/assets/object/101");
     expect(sourceLink("https://firma.atlassian.net", "jira-assets:rel:101-7-201")).toBeNull();
     expect(sourceLink("https://firma.atlassian.net", "jira-assets:../x")).toBeNull();
+    expect(sourceLink("https://cmdb.firma.de/api", "rest-cmdb:app-1")).toBeNull();
     const withFields = { ...config, settings: { ...settings, fieldMappings: [{ field: "owned_by", property: "owner" }, { field: "os", property: "platform" }] } };
     expect(managedProperties(withFields, ["owner", "version"])).toEqual(["owner"]);
     expect(managedProperties({ ...withFields, configured: false }, ["owner"])).toEqual([]);

@@ -1,5 +1,5 @@
 import type { SidebarState } from "../Sidebar/sidebarTypes.js";
-import { IntegrationInputError, type ClassMapping, type FieldMapping, type IntegrationProvider, type IntegrationSettings, type RelationMapping } from "./provider.js";
+import { AUTH_MODES, IntegrationInputError, type AuthMode, type ClassMapping, type FieldMapping, type IntegrationProvider, type IntegrationSettings, type RelationMapping } from "./provider.js";
 
 /** Einstellungen einer Schnittstelle (#157) prüfen und lesen – gleich für alle Quellsysteme, Regeln je System. */
 export const MAX_ITEMS_LIMIT = 5000;
@@ -9,7 +9,7 @@ const MAX_MAPPINGS = 50;
 const IMPORT_COLUMNS = new Set(["id", "externeid", "externalid", "extid", "name", "bezeichnung", "beschreibung", "description", "typ", "type", "elementtyp", "komponententyp"]);
 
 /** Prüft die Einstellungen aus einer Anfrage gegen das aktuelle Metamodell. */
-export function parseSettings(input: unknown, state: Pick<SidebarState, "componentTypes" | "connectionTypes">, provider: Pick<IntegrationProvider, "rules" | "supportsOAuth">): IntegrationSettings {
+export function parseSettings(input: unknown, state: Pick<SidebarState, "componentTypes" | "connectionTypes">, provider: Pick<IntegrationProvider, "rules" | "authModes" | "parseSource">): IntegrationSettings {
   const { rules } = provider;
   if (!input || typeof input !== "object") throw new IntegrationInputError("Die Zuordnung fehlt.");
   const raw = input as Record<string, unknown>;
@@ -71,23 +71,26 @@ export function parseSettings(input: unknown, state: Pick<SidebarState, "compone
   if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > MAX_ITEMS_LIMIT) {
     throw new IntegrationInputError(`Die Obergrenze muss zwischen 1 und ${MAX_ITEMS_LIMIT} liegen.`);
   }
-  const authMode = raw.authMode === undefined ? "basic" : raw.authMode;
-  if (authMode !== "basic" && authMode !== "oauth") throw new IntegrationInputError("Unbekannte Anmeldeart.");
-  if (authMode === "oauth" && !provider.supportsOAuth) throw new IntegrationInputError("Diese Schnittstelle unterstützt kein OAuth.");
+  const authMode = raw.authMode === undefined ? provider.authModes[0] : raw.authMode;
+  if (!provider.authModes.includes(authMode as AuthMode)) {
+    throw new IntegrationInputError(authMode === "oauth" ? "Diese Schnittstelle unterstützt kein OAuth." : "Unbekannte Anmeldeart.");
+  }
   if (raw.autoSync !== undefined && typeof raw.autoSync !== "boolean") throw new IntegrationInputError("autoSync muss wahr oder falsch sein.");
-  return { authMode, autoSync: raw.autoSync === true, classMappings, relationMappings, fieldMappings, filter, maxItems };
+  const source = provider.parseSource ? provider.parseSource(raw.source) : undefined;
+  return { authMode: authMode as AuthMode, autoSync: raw.autoSync === true, classMappings, relationMappings, fieldMappings, filter, maxItems, ...(source ? { source } : {}) };
 }
 
 /** Gespeicherte Einstellungen lesen (tolerant: unbekannte Typen bleiben stehen und fallen in der Vorschau auf). */
 export function readStoredSettings(value: unknown): IntegrationSettings {
   const raw = (value && typeof value === "object" ? value : {}) as Partial<IntegrationSettings>;
   return {
-    authMode: raw.authMode === "oauth" ? "oauth" : "basic",
+    authMode: AUTH_MODES.includes(raw.authMode as AuthMode) ? raw.authMode as AuthMode : "basic",
     autoSync: raw.autoSync === true,
     classMappings: Array.isArray(raw.classMappings) ? raw.classMappings : [],
     relationMappings: Array.isArray(raw.relationMappings) ? raw.relationMappings : [],
     fieldMappings: Array.isArray(raw.fieldMappings) ? raw.fieldMappings : [],
     filter: typeof raw.filter === "string" ? raw.filter : "",
-    maxItems: typeof raw.maxItems === "number" ? raw.maxItems : 1000
+    maxItems: typeof raw.maxItems === "number" ? raw.maxItems : 1000,
+    ...(raw.source && typeof raw.source === "object" ? { source: raw.source } : {})
   };
 }
