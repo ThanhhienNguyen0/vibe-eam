@@ -213,6 +213,7 @@ router.put("/folders", async (req, res, next) => {
     const state = await readSidebarState();
     const parsed = parseFolderTree(req.body, {
       components: new Set(state.components.map((item) => item.id)),
+      connections: new Set(state.connections.map((item) => item.id)),
       diagrams: new Set(state.diagrams.map((item) => item.id)),
       catalogs: new Set(state.catalogs.map((item) => item.id))
     });

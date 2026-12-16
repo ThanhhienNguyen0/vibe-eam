@@ -32,6 +32,11 @@ interface Props {
   renderItem: (id: string) => ReactNode;
   /** Elemente ohne Ordner – der Aufrufer zeigt sie wie bisher (z. B. nach Typ gruppiert). */
   renderUnplaced: (ids: string[]) => ReactNode;
+  /**
+   * Optional: Inhalt eines Ordners ebenso gruppiert zeigen (z. B. Komponenten nach Typ). Elemente müssen dann in
+   * `DraggableTreeItem` gehüllt sein. `folderId` trennt den Auf-/Zuklapp-Zustand der Gruppen je Ordner.
+   */
+  renderGrouped?: (ids: string[], folderId: string) => ReactNode;
   canWrite: boolean;
   /** Speichert die neue Struktur. `label` beschreibt den Schritt für „Rückgängig: …“. */
   onChange: (next: FolderContent, label: string) => Promise<boolean>;
@@ -39,7 +44,7 @@ interface Props {
 
 type Editing = { mode: "create"; parentId: string | null } | { mode: "rename"; folderId: string };
 
-export default function FolderTreeView({ section, tree, itemIds, itemLabel, renderItem, renderUnplaced, canWrite, onChange }: Props) {
+export default function FolderTreeView({ section, tree, itemIds, itemLabel, renderItem, renderUnplaced, renderGrouped, canWrite, onChange }: Props) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<Editing | null>(null);
   const [draft, setDraft] = useState("");
@@ -217,7 +222,9 @@ export default function FolderTreeView({ section, tree, itemIds, itemLabel, rend
           <div className="sb-tree-folder-children">
             {createRow(folder.id)}
             {childFolders(tree, section, folder.id).map(renderFolder)}
-            {items.map((id) => <div key={id} {...dragProps(itemMime(section), id)}>{renderItem(id)}</div>)}
+            {renderGrouped
+              ? items.length > 0 && <UnplacedItems ids={items} render={(ids) => renderGrouped(ids, folder.id)} dragProps={(id) => dragProps(itemMime(section), id)} />
+              : items.map((id) => <div key={id} {...dragProps(itemMime(section), id)}>{renderItem(id)}</div>)}
             {items.length === 0 && childFolders(tree, section, folder.id).length === 0 && !(editing?.mode === "create" && editing.parentId === folder.id) && (
               <span className="sb-empty-hint muted">Leer – Elemente hierher ziehen.</span>
             )}

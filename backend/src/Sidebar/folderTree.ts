@@ -1,10 +1,10 @@
 /**
- * Folders in the navigation tree: free, nested folders below „Komponenten“, „Diagramme“ and „Kataloge“.
+ * Folders in the navigation tree: free, nested folders below „Komponenten“, „Verbindungen“, „Diagramme“ and „Kataloge“.
  * The tree is one versioned document per company. Every change replaces it as a whole and needs the
  * current version (optimistic lock) – so an undo can never overwrite somebody else's change.
  */
 
-export const FOLDER_SECTIONS = ["components", "diagrams", "catalogs"] as const;
+export const FOLDER_SECTIONS = ["components", "connections", "diagrams", "catalogs"] as const;
 export type FolderSection = (typeof FOLDER_SECTIONS)[number];
 
 export interface Folder {

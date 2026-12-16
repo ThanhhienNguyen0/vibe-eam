@@ -3,6 +3,7 @@ import { MAX_FOLDER_DEPTH, parseFolderTree, storedFolderTree, type ExistingItems
 
 const existing: ExistingItems = {
   components: new Set(["erp", "crm"]),
+  connections: new Set(["erp-crm"]),
   diagrams: new Set(["d1"]),
   catalogs: new Set(["c1"])
 };
@@ -31,6 +32,15 @@ describe("folder tree", () => {
         placements: { "components:erp": "f-sales", "catalogs:c1": "f-tech" }
       }
     });
+  });
+
+  it("supports folders for connections, kept apart from component folders", () => {
+    const parsed = parseFolderTree({
+      folders: [folder("k", "connections", "Schnittstellen"), folder("f", "components", "Kern")],
+      placements: { "connections:erp-crm": "k", "connections:gone": "k" }
+    }, existing);
+    expect(parsed).toEqual({ tree: { folders: [folder("k", "connections", "Schnittstellen"), folder("f", "components", "Kern")], placements: { "connections:erp-crm": "k" } } });
+    expect("error" in parseFolderTree({ folders: [folder("f", "components", "Kern")], placements: { "connections:erp-crm": "f" } }, existing)).toBe(true);
   });
 
   it("rejects folders inside themselves, across sections or too deep", () => {
