@@ -1129,8 +1129,9 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             );
           };
 
-          // Ohne Ordner wie bisher nach Typ gruppiert.
-          const groupedRows = (list: typeof components) => {
+          // Nach Typ gruppiert – ohne Ordner wie bisher und ebenso innerhalb jedes Ordners.
+          // `scope` (Ordner-ID) trennt den Auf-/Zuklapp-Zustand: „Application“ in Ordner A ist unabhängig von Ordner B.
+          const groupedRows = (list: typeof components, scope = "") => {
             const listTypeIds = new Set(list.map((c) => c.componentTypeId));
             const listGroups = groups
               .filter(({ type }) => listTypeIds.has(type.id))
@@ -1138,29 +1139,33 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
             const listUngrouped = list.filter((c) => !componentTypes.find((t) => t.id === c.componentTypeId));
             return (
             <>
-              {listGroups.map(({ type, items }) => (
+              {listGroups.map(({ type, items }) => {
+                const groupKey = scope ? `${scope}/${type.id}` : type.id;
+                return (
                 <div key={type.id} className="sb-type-group">
                   <div
                     className="sb-type-group-header"
                     role="button"
                     tabIndex={0}
-                    onClick={() => toggleTypeGroup(type.id)}
-                    onKeyDown={(e) => e.key === "Enter" && toggleTypeGroup(type.id)}
+                    aria-expanded={isTypeGroupOpen(groupKey) || searching}
+                    onClick={() => toggleTypeGroup(groupKey)}
+                    onKeyDown={(e) => e.key === "Enter" && toggleTypeGroup(groupKey)}
                   >
                     <span className="sb-chevron">
-                      {isTypeGroupOpen(type.id) || searching ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      {isTypeGroupOpen(groupKey) || searching ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                     </span>
                     <span className="sb-color-dot" style={{ background: type.color }} />
                     <span className="sb-type-group-label">{type.name}</span>
                     <span className="sb-type-group-count">{items.length}</span>
                   </div>
-                  {(isTypeGroupOpen(type.id) || searching) && (
+                  {(isTypeGroupOpen(groupKey) || searching) && (
                     <div className="sb-type-group-children">
                       {items.map(renderComponentRow)}
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
               {listUngrouped.map(renderComponentRow)}
             </>
             );
@@ -1179,6 +1184,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
                     return comp ? renderComponentRow(comp) : null;
                   }}
                   renderUnplaced={(ids) => groupedRows(visibleComponents.filter((c) => ids.includes(c.id)))}
+                  renderGrouped={(ids, folderId) => groupedRows(visibleComponents.filter((c) => ids.includes(c.id)), folderId)}
                   canWrite={access.can("folder", "update")}
                   onChange={changeFolders}
                 />
@@ -1206,27 +1212,45 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         active={isActive({ kind: "connections" })}
         count={connections.length}
       >
-        {visibleConnections.map((conn) => {
-          const type = connectionTypes.find((t) => t.id === conn.connectionTypeId);
-          const label = connectionLabel(conn.id);
-          return (
-            <Row
-              key={conn.id}
-              label={label}
-              color={type?.color}
-              active={isActive({ kind: "connection", id: conn.id })}
-              onClick={() => onSelect({ kind: "connection", id: conn.id })}
-              onDelete={() => deleteConnection(conn.id)}
-              deleteTitle="Aus Repository löschen"
-              onContextMenu={(e) => openContextMenu(e, "connection", conn.id, label)}
-              rights={itemRights("connection", conn.id)}
-              renaming={isRenaming("connection", conn.id)}
-              saved={isSaved("connection", conn.id)}
-              onRenameSubmit={(name) => renameItem("connection", conn.id, name)}
-              onRenameCancel={() => setRenaming(null)}
+        {(() => {
+          const renderConnectionRow = (conn: (typeof connections)[number]) => {
+            const type = connectionTypes.find((t) => t.id === conn.connectionTypeId);
+            const label = connectionLabel(conn.id);
+            return (
+              <DraggableTreeItem key={conn.id} id={conn.id}>
+              <Row
+                label={label}
+                color={type?.color}
+                active={isActive({ kind: "connection", id: conn.id })}
+                onClick={() => onSelect({ kind: "connection", id: conn.id })}
+                onDelete={() => deleteConnection(conn.id)}
+                deleteTitle="Aus Repository löschen"
+                onContextMenu={(e) => openContextMenu(e, "connection", conn.id, label)}
+                rights={itemRights("connection", conn.id)}
+                renaming={isRenaming("connection", conn.id)}
+                saved={isSaved("connection", conn.id)}
+                onRenameSubmit={(name) => renameItem("connection", conn.id, name)}
+                onRenameCancel={() => setRenaming(null)}
+              />
+              </DraggableTreeItem>
+            );
+          };
+          return searching ? visibleConnections.map(renderConnectionRow) : (
+            <FolderTreeView
+              section="connections"
+              tree={folderTree}
+              itemIds={visibleConnections.map((conn) => conn.id)}
+              itemLabel={(id) => connectionLabel(id)}
+              renderItem={(id) => {
+                const conn = connections.find((item) => item.id === id);
+                return conn ? renderConnectionRow(conn) : null;
+              }}
+              renderUnplaced={(ids) => visibleConnections.filter((conn) => ids.includes(conn.id)).map(renderConnectionRow)}
+              canWrite={access.can("folder", "update")}
+              onChange={changeFolders}
             />
           );
-        })}
+        })()}
         {connections.length === 0 && (
           <EmptyHint text="Noch keine Verbindungen. Tipp: Im Diagramm zwischen zwei Knoten ziehen." />
         )}

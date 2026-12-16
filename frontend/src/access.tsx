@@ -46,6 +46,10 @@ export function displayRoleName(access: Pick<AccessInfo, "role" | "roleName" | "
   return access.systemRole && isRole(access.role) ? ROLE_LABELS[access.role].replace(" (nur lesen)", "") : access.roleName;
 }
 
+function opensIntegrations(grants: ReturnType<typeof grantSet>): boolean {
+  return can(grants, "integration", "manage") || can(grants, "import", "run");
+}
+
 export function useAccess() {
   const access = useContext(AccessContext);
   return useMemo(() => {
@@ -57,6 +61,8 @@ export function useAccess() {
       canManageMetamodel: managesMetamodel(grants),
       canManageUsers: can(grants, "users", "manage"),
       canReadAudit: can(grants, "audit", "read"),
+      /** #157: Integrationen sehen alle, die den Zugang verwalten oder einen Abgleich starten dürfen. */
+      canOpenIntegrations: opensIntegrations(grants),
       /** Feine Prüfung, z. B. `can("component", "delete", typeId)`. */
       can: (resource: Resource, action: Action, typeId?: string) => can(grants, resource, action, typeId),
       /** Darf das Element gelöscht werden? „Löschen“ – oder „Eigene löschen“, wenn die Person es angelegt hat. */
@@ -71,11 +77,12 @@ export function useAccess() {
 }
 
 /** #115: Darf die Person diesen Hauptbereich öffnen? (Kataloge sehen alle, die übrigen brauchen ihr Recht.) */
-export function canOpenArea(access: Pick<AccessInfo, "permissions"> | null, area: "catalogs" | "metamodel" | "users" | "audit"): boolean {
+export function canOpenArea(access: Pick<AccessInfo, "permissions"> | null, area: "catalogs" | "metamodel" | "users" | "audit" | "integrations"): boolean {
   if (!access) return false;
   const grants = grantSet(access.permissions);
   if (area === "metamodel") return managesMetamodel(grants);
   if (area === "users") return can(grants, "users", "manage");
   if (area === "audit") return can(grants, "audit", "read");
+  if (area === "integrations") return opensIntegrations(grants);
   return true;
 }

@@ -28,6 +28,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       SEED_EXAMPLES: ${SEED_EXAMPLES:-true}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      # #157: optional eigener Schlüssel für gespeicherte Integrationspasswörter (sonst aus JWT_SECRET abgeleitet).
+      INTEGRATION_SECRET_KEY: ${INTEGRATION_SECRET_KEY:-}
+      # #157: nur für Tests/Proxys – zusätzliche erlaubte ServiceNow-Adressen (kommagetrennt).
+      SERVICENOW_ALLOWED_ORIGINS: ${SERVICENOW_ALLOWED_ORIGINS:-}
+      JIRA_ALLOWED_ORIGINS: ${JIRA_ALLOWED_ORIGINS:-}
+      REST_CMDB_ALLOWED_ORIGINS: ${REST_CMDB_ALLOWED_ORIGINS:-}
     depends_on:
       postgres:
         condition: service_healthy

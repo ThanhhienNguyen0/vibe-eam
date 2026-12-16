@@ -42,6 +42,10 @@ export const ROUTE_POLICIES: readonly RoutePolicy[] = [
   route("GET", "/api/sidebar/export", "read"), route("GET", "/api/sidebar/import/template", "read"),
   route("POST", "/api/sidebar/import/preview", "import:run"), route("POST", "/api/sidebar/import/commit", "import:run"),
   route("GET", "/api/sidebar/audit-log", "audit:read"),
+  // #157: ServiceNow-CMDB. Lesen der Einstellungen für alle (ohne Passwort), Zugang verwalten, Abgleich wie Import.
+  route("GET", "/api/integrations/:provider", "read"), route("PUT", "/api/integrations/:provider", "integration:manage"),
+  route("POST", "/api/integrations/:provider/test", "integration:manage"),
+  route("POST", "/api/integrations/:provider/preview", "import:run"), route("POST", "/api/integrations/:provider/commit", "import:run"),
   route("GET", "/api/model", "read"), route("GET", "/api/model/export", "read"), route("GET", "/api/audit-log", "read"),
   route("POST", "/api/model/elements", "component:create"), route("PATCH", "/api/model/elements/:id", "component:update"),
   route("DELETE", "/api/model/elements/:id", "component:delete"), route("POST", "/api/model/relations", "connection:create"),

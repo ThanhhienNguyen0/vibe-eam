@@ -38,6 +38,9 @@ Neue JWTs enthalten den internen Nutzer als `sub`, `iat`, `exp`, Issuer und Audi
 | alle vorhandenen POST/PATCH/DELETE unter `/api/model` einschließlich `/import` | `architecture:write` |
 | POST/PATCH/DELETE für Sidebar-`component-types`, `connection-types`, `connection-rules`, `viewpoints`, zusätzlich `POST /metamodel/import` | `metamodel:write` |
 | `GET /api/users`, `POST /api/users`, `PATCH /api/users/:id/role` | `users:manage` |
+| `GET /api/integrations/servicenow` | `read` (ohne Passwort; Benutzername nur mit `integration:manage`) |
+| `PUT /api/integrations/servicenow`, `POST /api/integrations/servicenow/test` | `integration:manage` (#157, nur Admin) |
+| `POST /api/integrations/servicenow/preview`, `POST /api/integrations/servicenow/commit` | `import:run` (wie Excel/CSV-Import); Entfernen nicht mehr vorhandener CIs zusätzlich `component:delete`/`connection:delete` am Typ |
 
 Vollständiges ausführbares Inventar: `backend/src/auth/routePolicies.ts` (53 Routen; 35 POST/PATCH/DELETE, davon zwei öffentliche Authaktionen und Logout als angemeldete Sitzungsaktion; 32 fachliche Schreibaktionen). REQ-26 ergänzte den atomaren Create-and-Place-Endpunkt ausdrücklich als `architecture:write`.
 

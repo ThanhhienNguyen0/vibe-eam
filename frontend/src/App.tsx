@@ -1,6 +1,6 @@
 import ResizablePanel from "./ResizablePanel";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Eye, GitBranch, Info, LayoutDashboard, LogOut, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
+import { AlertTriangle, Eye, GitBranch, Info, LayoutDashboard, LogOut, Plug, Plus, ScrollText, Table2, Undo2, X } from "lucide-react";
 import {
   absoluteLink,
   buildDeepLinkPath,
@@ -26,6 +26,8 @@ import { AccessContext, canOpenArea, displayRoleName, isRole, ROLE_DESCRIPTIONS,
 import UserManagement from "./UserManagement";
 import CatalogView from "./CatalogView";
 import AuditLogView from "./AuditLogView";
+import { IntegrationsArea } from "./IntegrationsView";
+import { refreshIntegrationInfo, resetIntegrationInfo, useIntegrationInfo } from "./integrationApi";
 import { SaveFailureBanner, useSaveStatus, useWarnBeforeLeavingUnsaved } from "./SaveStatus";
 import { saveTracker } from "./saveTracker";
 import { forgetSessionOwnership } from "./ownership";
@@ -143,7 +145,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   onPreview?: (target: AuthUser) => Promise<void>;
   currentUserId?: string;
 }) {
-  const { canWrite, canManageMetamodel, canManageUsers, canReadAudit } = useAccess();
+  const { canWrite, canManageMetamodel, canManageUsers, canReadAudit, canOpenIntegrations } = useAccess();
   const [sidebarState, setSidebarState] = useState<SidebarState>({
     metamodel: {
       id: "",
@@ -194,7 +196,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   }, [guardUnsaved]);
   const [activeDiagramId, setActiveDiagramId] = useState<string | null>(null);
   const [activeCatalogId, setActiveCatalogId] = useState<string | null>(null);
-  const [workspaceView, setWorkspaceView] = useState<"diagrams" | "catalogs" | "metamodel" | "users" | "audit">("diagrams");
+  const [workspaceView, setWorkspaceView] = useState<"diagrams" | "catalogs" | "metamodel" | "users" | "audit" | "integrations">("diagrams");
   const [creatingDiagram, setCreatingDiagram] = useState(false);
   const [error, setError] = useState("");
   const saveStatus = useSaveStatus();
@@ -242,6 +244,8 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   const [loaded, setLoaded] = useState(false);
   /** Erst nach dem Auswerten des Start-Links wird die Adresszeile synchronisiert (sonst würde sie überschrieben). */
   const [linkReady, setLinkReady] = useState(false);
+  /** Hat die Person schon selbst navigiert, bevor die Daten da waren? Dann gewinnt ihr Klick, nicht der Start-Link. */
+  const navigatedBeforeLoadRef = useRef(false);
   /** Aktueller Ansichtsfilter im offenen Diagramm („“ = Alle Inhalte), gemeldet vom Editor. */
   const [currentFilterId, setCurrentFilterId] = useState("");
   const [focusRequest, setFocusRequest] = useState<{ target: FocusTarget; nonce: number } | null>(null);
@@ -262,6 +266,21 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
       .then((state) => { setSidebarState(state); setError(""); })
       .catch((e) => setError(e instanceof Error ? e.message : "Daten konnten nicht geladen werden."));
   }, []);
+
+  /** #157: nach einem ServiceNow-Abgleich das Modell neu laden (Fehler zeigt die Integrationsseite selbst). */
+  const reloadAfterIntegration = useCallback(async () => {
+    setSidebarState(await sidebarApi.getAll());
+    await refreshIntegrationInfo();
+  }, []);
+  // Stand der Schnittstelle je angemeldeter Person (Schreibschutz im Detail-Panel, Hinweis am Reiter).
+  useEffect(() => {
+    void refreshIntegrationInfo();
+    return () => resetIntegrationInfo();
+  }, [currentUserId, user.id]);
+  const serviceNow = useIntegrationInfo("servicenow");
+  const jiraAssets = useIntegrationInfo("jira-assets");
+  const restCmdb = useIntegrationInfo("rest");
+  const integrationFailed = [serviceNow, jiraAssets, restCmdb].some((info) => !!info?.lastSyncSummary?.error);
 
   /** Öffnet, was ein Link beschreibt – oder erklärt verständlich, warum das nicht geht. */
   const applyLink = useCallback((link: DeepLink) => {
@@ -317,7 +336,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   // Start-Link auswerten, sobald die Daten da sind (auch nach dem Login: die Adresse bleibt erhalten).
   useEffect(() => {
     if (!loaded || linkReady) return;
-    applyLink(parseDeepLink(window.location.pathname, window.location.search));
+    if (!navigatedBeforeLoadRef.current) applyLink(parseDeepLink(window.location.pathname, window.location.search));
     setLinkReady(true);
   }, [applyLink, linkReady, loaded]);
 
@@ -388,6 +407,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   }
 
   function openCatalog(id: string) {
+    navigatedBeforeLoadRef.current = true;
     // #114: Elemente aus einem anderen Kontext nicht im Panel stehen lassen; der eigene Katalog bleibt gewählt.
     const selection = selectionRef.current;
     changeSelection(selection?.kind === "catalog" && selection.id === id ? selection : null, () => {
@@ -399,6 +419,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
 
   /** #114: Hauptbereich wechseln – Detail-Panel gehört zum alten Bereich und wird geleert. */
   function switchArea(view: typeof workspaceView) {
+    navigatedBeforeLoadRef.current = true;
     changeSelection(selectionAfterContextChange(selectionRef.current, { kind: "area" }), () => {
       setActiveDiagramId(null);
       setActiveCatalogId(null);
@@ -416,6 +437,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   }
 
   function openDiagram(id: string, known?: { viewpointId?: string }) {
+    navigatedBeforeLoadRef.current = true;
     const diagram = known ?? sidebarState.diagrams.find((d) => d.id === id);
     // #114: Nur behalten, was im geöffneten Diagramm wirklich vorkommt.
     const target = sidebarState.diagrams.find((d) => d.id === id);
@@ -482,6 +504,11 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
           </button>}
           {canManageUsers && <button className={`tabs-diagram-tab${workspaceView === "users" ? " active" : ""}`} onClick={() => switchArea("users")}>Nutzerverwaltung</button>}
           {canReadAudit && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "audit" ? " active" : ""}`} onClick={() => switchArea("audit")}><ScrollText size={14} /> Protokoll</button>}
+          {canOpenIntegrations && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "integrations" ? " active" : ""}`} onClick={() => switchArea("integrations")}
+            title={integrationFailed ? "Der letzte ServiceNow-Abgleich ist fehlgeschlagen" : undefined}>
+            <Plug size={14} /> CMDB Integration
+            {integrationFailed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
+          </button>}
         </nav>
         {activeDiagram && (
           <nav className="tabs" aria-label="Geöffnetes Diagramm">
@@ -622,6 +649,8 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
             />
           ) : workspaceView === "audit" && canReadAudit ? (
             <AuditLogView />
+          ) : workspaceView === "integrations" && canOpenIntegrations ? (
+            <IntegrationsArea sidebarState={sidebarState} onModelChanged={reloadAfterIntegration} />
           ) : workspaceView === "users" && canManageUsers ? (
             <UserManagement onRoleChanged={onRoleChanged} onPreview={onPreview} currentUserId={currentUserId ?? user.id} componentTypes={sidebarState.componentTypes} connectionTypes={sidebarState.connectionTypes} />
           ) : workspaceView === "metamodel" && canManageMetamodel ? (

@@ -1,6 +1,5 @@
 import express, { Router } from "express";
-import { can, deniedText, roleLabel } from "../auth/policy.js";
-import { currentPrincipal } from "../tenant.js";
+import { deniedForCurrentPrincipal } from "./importAccess.js";
 import type { NextFunction, Request, Response } from "express";
 import { createHash } from "node:crypto";
 import { readSidebarState, writeSidebarState, listAuditLog } from "../Sidebar/sidebarStore.js";
@@ -179,15 +178,7 @@ async function planUpload(req: Request): Promise<UploadedImport> {
     ?? (fileName.toLowerCase().endsWith(".csv") ? "csv" : fileName.toLowerCase().endsWith(".xlsx") ? "xlsx" : body.subarray(0, 2).toString("latin1") === "PK" ? "xlsx" : "csv");
   const parsed = await parseImportFile(body, format, sheetParam(req.query.sheet));
   const state = await readSidebarState();
-  // #152: Zeilen, die die importierende Person nicht ändern darf, werden als Fehler markiert.
-  const principal = currentPrincipal();
-  const plan = planImport(state, parsed, {
-    denied: (resource, action, typeId) => {
-      if (!principal || can(principal.grants, resource, action, typeId)) return null;
-      const types: Array<{ id: string; name: string }> = resource === "component" ? state.componentTypes : state.connectionTypes;
-      return deniedText(roleLabel(principal.role, principal.roleName), resource, action, types.find((type) => type.id === typeId)?.name);
-    }
-  });
+  const plan = planImport(state, parsed, { denied: deniedForCurrentPrincipal(state) });
   return { plan, fileName, format, dataRevision: state.dataRevision ?? 0, sha256: createHash("sha256").update(body).digest("hex") };
 }
 

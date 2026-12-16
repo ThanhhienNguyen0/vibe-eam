@@ -111,7 +111,7 @@ describe("complete route inventory", () => {
             result.push(`${method.toUpperCase()} ${(prefix + layer.route.path).replace(/\/$/, "")}`);
           }
         } else if (layer.handle?.stack) {
-          const mount = ["/api/auth", "/api/sidebar", "/api/users", "/api/roles"].find((value) => layer.regexp.test(value) && layer.regexp.test(`${value}/probe`));
+          const mount = ["/api/auth", "/api/sidebar", "/api/users", "/api/roles", "/api/integrations"].find((value) => layer.regexp.test(value) && layer.regexp.test(`${value}/probe`));
           if (!mount) throw new Error(`Uninventoried router mount: ${layer.regexp}`);
           walk(layer.handle.stack, prefix + mount);
         }
@@ -133,7 +133,7 @@ describe("complete route inventory", () => {
     async function files(directory: string): Promise<string[]> {
       return (await Promise.all((await readdir(directory, { withFileTypes: true })).map((item) => item.isDirectory() ? files(path.join(directory, item.name)) : [path.join(directory, item.name)]))).flat();
     }
-    const allowed = ["server.ts", "authRoutes.ts", "userRoutes.ts", "sidebarRoutes.ts", "transferRoutes.ts", "modelTransferRoutes.ts"];
+    const allowed = ["server.ts", "authRoutes.ts", "userRoutes.ts", "sidebarRoutes.ts", "transferRoutes.ts", "modelTransferRoutes.ts", "integrationRoutes.ts"];
     for (const file of (await files(path.resolve("src"))).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
       if (/\b(?:app|router)\.(?:post|put|patch|delete|all|route)\s*\(/.test(await readFile(file, "utf8"))) {
         expect(allowed, file).toContain(path.basename(file));

@@ -9,6 +9,7 @@
  *                                    Diagramm eine gespeicherte Standard-Ansicht hat
  *   /component/:id, /connection/:id  Eigenschaften eines Elements ohne Diagramm-Kontext
  *   /catalogs, /metamodel, /users, /audit   #115: Hauptbereiche (Kataloge, Metamodell, Nutzerverwaltung, Protokoll)
+ *   /integrations                    #157: Schnittstellen (ServiceNow-CMDB)
  *   /catalog/:id                     #115: einen Katalog öffnen
  *
  * Alles hier ist rein (ohne DOM) und daher direkt testbar.
@@ -17,7 +18,7 @@ import { projectDiagramToViewpoint } from "./Sidebar/metamodelRules";
 import type { SidebarState } from "./Sidebar/sidebarTypes";
 
 /** #115: Hauptbereiche mit eigener Adresse (Diagramme sind die Startseite „/“). */
-export const AREAS = ["catalogs", "metamodel", "users", "audit"] as const;
+export const AREAS = ["catalogs", "metamodel", "users", "audit", "integrations"] as const;
 export type Area = (typeof AREAS)[number];
 const isArea = (value: string): value is Area => (AREAS as readonly string[]).includes(value);
 

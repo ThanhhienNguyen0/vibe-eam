@@ -67,7 +67,8 @@ export function matrixGroups(
         { key: "import", label: "Excel/CSV-Import", resource: "import", actions: ["run"] },
         { key: "model", label: "Ganzes Modell oder Metamodell importieren (ersetzt Daten)", resource: "model", actions: ["import"] },
         { key: "audit", label: "Protokoll lesen", resource: "audit", actions: ["read"] },
-        { key: "users", label: "Nutzer & Rollen verwalten", resource: "users", actions: ["manage"] }
+        { key: "users", label: "Nutzer & Rollen verwalten", resource: "users", actions: ["manage"] },
+        { key: "integration", label: "Integrationen verwalten (z. B. Zugang zu ServiceNow oder Jira Assets)", resource: "integration", actions: ["manage"] }
       ]
     }
   ];
@@ -143,6 +144,6 @@ export function summarizeGrants(grants: readonly Grant[]): string[] {
     const scope = count === Number.POSITIVE_INFINITY ? "alle Typen" : count === 1 ? "1 Typ" : `${count} Typen`;
     parts.set(resource, [...(parts.get(resource) ?? []), `${actionLabel(action)} (${scope})`]);
   }
-  const order: Resource[] = ["component", "connection", "diagram", "catalog", "folder", "componentType", "connectionType", "connectionRule", "viewpoint", "import", "model", "audit", "users"];
+  const order: Resource[] = ["component", "connection", "diagram", "catalog", "folder", "componentType", "connectionType", "connectionRule", "viewpoint", "import", "model", "audit", "users", "integration"];
   return order.filter((resource) => parts.has(resource)).map((resource) => `${RESOURCE_LABELS[resource]}: ${parts.get(resource)!.join(", ")}`);
 }

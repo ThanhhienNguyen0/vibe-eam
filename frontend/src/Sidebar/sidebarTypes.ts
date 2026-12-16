@@ -248,7 +248,7 @@ export interface MetamodelImportResult {
 }
 
 /** Bereich des Navigationsbaums, in dem eigene Ordner angelegt werden können. */
-export type FolderSection = "components" | "diagrams" | "catalogs";
+export type FolderSection = "components" | "connections" | "diagrams" | "catalogs";
 
 export interface TreeFolder {
   id: string;

@@ -97,6 +97,11 @@ export class PrismaSidebarStateRepository implements SidebarStateRepository {
     private readonly afterCompanyLockAcquired?: () => Promise<void>
   ) {}
 
+  /** #157: denselben Verbindungs-Pool für verwandte Tabellen (z. B. Integrationen) nutzen statt eines zweiten. */
+  get client(): PrismaClient {
+    return this.prisma;
+  }
+
   private async appendAuditEntries(
     tx: Prisma.TransactionClient,
     companyId: string,
