@@ -235,7 +235,8 @@ export default function UserManagement({ onRoleChanged, onPreview, currentUserId
             <td>{user.name ?? "—"}{self && <span className="um-badge um-self">Du</span>}</td>
             <td>{user.email}</td>
             <td>
-              <select aria-label={`Rolle für ${user.email}`} disabled={busy} value={user.role} onChange={(e) => void changeRole(user, e.target.value)}>
+              <select aria-label={`Rolle für ${user.email}`} disabled={busy || self} value={user.role} onChange={(e) => void changeRole(user, e.target.value)}
+                title={self ? "Die eigene Rolle kann nur eine andere Person mit Admin-Rechten ändern." : undefined}>
                 {roleOptions}
               </select>
             </td>

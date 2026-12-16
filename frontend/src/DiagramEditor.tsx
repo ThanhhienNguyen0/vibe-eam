@@ -760,7 +760,7 @@ function Palette({ components, componentTypes, onAdd }: PaletteProps) {
           <div key={type.id} className="diagram-palette-group">
             <div className="diagram-palette-group-label">
               <ComponentTypeIcon icon={type.icon} typeName={type.name} shape={type.shape} color={type.color} size={14} />
-              {type.name}
+              <span className="diagram-palette-item-name" title={type.name}>{type.name}</span>
             </div>
             {items.map((comp) => (
               <PaletteItem key={comp.id} comp={comp} color={type.color} shape={type.shape ?? "box"} icon={<ComponentTypeIcon icon={type.icon} typeName={type.name} shape={type.shape} color={type.color} size={14} />} onAdd={onAdd} />
@@ -838,10 +838,10 @@ function PaletteItem({
         }
         onAdd(comp.id);
       }}
-      title="Auf die Fläche ziehen oder klicken zum Hinzufügen"
+      title={`${comp.name}\nAuf die Fläche ziehen oder klicken zum Hinzufügen`}
     >
       {icon ?? <span className={`shape-glyph shape-glyph--${shape}`} style={{ borderColor: color }} />}
-      <strong>{comp.name}</strong>
+      <strong className="diagram-palette-item-name">{comp.name}</strong>
     </button>
   );
 }

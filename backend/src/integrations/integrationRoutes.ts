@@ -3,11 +3,11 @@ import { can } from "../auth/policy.js";
 import { OptimisticLockError } from "../persistence/databaseSidebarRepository.js";
 import { readSidebarState } from "../Sidebar/sidebarStore.js";
 import { currentPrincipal } from "../tenant.js";
-import { IntegrationVersionConflict, readIntegration, saveIntegration } from "./integrationStore.js";
+import { IntegrationVersionConflict, markIntegrationVerified, readIntegration, saveIntegration } from "./integrationStore.js";
 import { SecretUnreadableError, createSecretBox, type SecretBox } from "./secretBox.js";
-import { IntegrationInputError, SourceSystemError, compoundLabel, type AuthMode, type FetchLike, type IntegrationProvider } from "./provider.js";
+import { IntegrationInputError, SourceSystemError, compoundLabel, type AuthMode, type FetchLike, type IntegrationProvider, type IntegrationSettings } from "./provider.js";
 import { providerFor } from "./providers.js";
-import { parseSettings, readStoredSettings } from "./settings.js";
+import { mappingIssues, parseSettings, readStoredSettings } from "./settings.js";
 import { applySync, planSync } from "./sync.js";
 
 /**
@@ -26,6 +26,36 @@ export interface IntegrationRouterOptions {
 }
 
 const MAX_USERNAME = 200;
+
+type TypeNames = { componentTypes: Array<{ id: string; name: string }>; connectionTypes: Array<{ id: string; name: string }> };
+
+/** Einstellungen lesbar fürs Protokoll: Zuordnungen mit Typnamen statt IDs. */
+function settingsView(settings: IntegrationSettings, names: TypeNames): Record<string, unknown> {
+  const componentName = (id: string) => names.componentTypes.find((type) => type.id === id)?.name ?? id;
+  const connectionName = (id: string) => names.connectionTypes.find((type) => type.id === id)?.name ?? id;
+  return {
+    Klassen: settings.classMappings.map((item) => `${item.className} → ${componentName(item.componentTypeId)}`),
+    Beziehungen: settings.relationMappings.map((item) => `${item.relationType} → ${connectionName(item.connectionTypeId)}`),
+    Felder: settings.fieldMappings.map((item) => `${item.field} → ${item.property}`),
+    Filter: settings.filter,
+    Obergrenze: settings.maxItems,
+    "Täglicher Abgleich": settings.autoSync ? "an" : "aus",
+    Anmeldeart: settings.authMode,
+    ...(settings.source ? { Datenquelle: settings.source } : {})
+  };
+}
+
+/** Was sich geändert hat – je Punkt vorher/nachher. */
+function settingsChanges(before: IntegrationSettings, after: IntegrationSettings, names: TypeNames) {
+  const previous = settingsView(before, names);
+  const next = settingsView(after, names);
+  const changes: Record<string, { vorher: unknown; nachher: unknown }> = {};
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) changes[key] = { vorher: previous[key] ?? null, nachher: next[key] ?? null };
+  }
+  return { labels: Object.keys(changes), changes };
+}
+
 const MAX_PASSWORD = 500;
 
 function text(value: unknown): string {
@@ -93,6 +123,7 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
         username: canManage ? stored?.username ?? "" : "",
         hasPassword: !!stored?.secretCipher,
         settings: stored ? readStoredSettings(stored.settings) : provider.defaultSettings(state),
+        mappingIssues: stored ? mappingIssues(readStoredSettings(stored.settings), state) : [],
         lastSyncAt: stored?.lastSyncAt ?? null,
         lastSyncSummary: stored?.lastSyncSummary ?? null,
         syncHistory: Array.isArray(stored?.syncHistory) ? stored.syncHistory : [],
@@ -110,31 +141,57 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
       const body = (req.body ?? {}) as Record<string, unknown>;
       const version = Number(body.version);
       if (!Number.isSafeInteger(version) || version < 0) throw new IntegrationInputError("version fehlt oder ist ungültig.");
+      // SN-04: Erst die Version – sonst meldet ein veralteter Stand irreführend „Passwort neu eingeben“ statt des Konflikts.
+      const current = await readIntegration(provider.kind);
+      if ((current?.version ?? 0) !== version) throw new IntegrationVersionConflict(current?.version ?? 0);
       const state = await readSidebarState();
-      const settings = parseSettings(body.settings, state, provider);
-      const { instanceUrl, username, password, stored, passwordChanged } = await credentialsFrom(provider, body, settings.authMode);
+      const parsed = parseSettings(body.settings, state, provider);
+      const { instanceUrl, username, password, authMode, stored, passwordChanged } = await credentialsFrom(provider, body, parsed.authMode);
+      const previous = stored ? readStoredSettings(stored.settings) : null;
+      // „Eingerichtet“ heißt: die Verbindung hat mit genau diesem Zugang schon funktioniert. Unveränderter Zugang behält den Stand,
+      // sonst prüft der Server selbst – Speichern klappt auch ohne Erfolg, der Status lautet dann „nicht geprüft“.
+      const accessUnchanged = !!previous && !passwordChanged && stored!.instanceUrl === instanceUrl && stored!.username === username
+        && previous.authMode === authMode && JSON.stringify(previous.source ?? null) === JSON.stringify(parsed.source ?? null);
+      let verifiedAt = accessUnchanged ? previous!.verifiedAt : undefined;
+      let verificationError: string | null = null;
+      if (!verifiedAt) {
+        try {
+          await provider.createClient({ instanceUrl, username, password, authMode }, options.fetchImpl).test({ source: parsed.source });
+          verifiedAt = new Date().toISOString();
+        } catch (error) {
+          if (!(error instanceof SourceSystemError)) throw error;
+          verificationError = error.message;
+        }
+      }
+      if (parsed.autoSync && !verifiedAt) {
+        throw new IntegrationInputError(`Den täglichen Abgleich bitte erst einschalten, wenn die Verbindung funktioniert. ${verificationError ?? ""}`.trim());
+      }
+      const settings: IntegrationSettings = { ...parsed, ...(verifiedAt ? { verifiedAt } : {}) };
+      const { labels, changes } = previous ? settingsChanges(previous, settings, state) : { labels: [], changes: {} };
+      const accessLabels = [
+        ...(stored && stored.instanceUrl !== instanceUrl ? ["Adresse"] : []),
+        ...(stored && stored.username !== username ? ["Benutzer"] : []),
+        ...(stored && passwordChanged ? ["Passwort/Secret"] : [])
+      ];
+      const what = [...accessLabels, ...labels];
       const saved = await saveIntegration(provider.kind, version, {
         instanceUrl,
         username,
         secretCipher: passwordChanged ? box.seal(password) : stored!.secretCipher,
         settings
       }, {
-        summary: `${compoundLabel(provider)}-Zugang ${stored ? "geändert" : "eingerichtet"}: ${instanceUrl}`,
+        summary: stored
+          ? `${compoundLabel(provider)}-Einstellungen geändert${what.length ? ` (${what.join(", ")})` : " (ohne inhaltliche Änderung)"}: ${instanceUrl}`
+          : `${compoundLabel(provider)}-Zugang eingerichtet: ${instanceUrl}`,
         details: {
           instanceUrl,
           username,
           passwordChanged,
-          authMode: settings.authMode,
-          autoSync: settings.autoSync,
-          classMappings: settings.classMappings.length,
-          relationMappings: settings.relationMappings.length,
-          fieldMappings: settings.fieldMappings.map((mapping) => `${mapping.field} → ${mapping.property}`),
-          filter: settings.filter,
-          maxItems: settings.maxItems,
-          ...(settings.source ? { itemsPath: settings.source.itemsPath, relationsPath: settings.source.relationsPath } : {})
+          verified: !!verifiedAt,
+          ...(stored ? { changes } : { settings: settingsView(settings, state) })
         }
       });
-      res.json({ version: saved.version, instanceUrl: saved.instanceUrl, username: saved.username, hasPassword: true, settings });
+      res.json({ version: saved.version, instanceUrl: saved.instanceUrl, username: saved.username, hasPassword: true, settings, verificationError, mappingIssues: [] });
     } catch (error) {
       next(error);
     }
@@ -147,7 +204,17 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
       const { instanceUrl, username, password, authMode } = await credentialsFrom(provider, body, authModeOf(provider, body.authMode));
       const source = provider.parseSource ? provider.parseSource(body.source) : undefined;
       await provider.createClient({ instanceUrl, username, password, authMode }, options.fetchImpl).test({ source });
-      res.json({ ok: true, message: "Verbindung erfolgreich: Anmeldung und Lesezugriff auf die CMDB funktionieren." });
+      // Gilt der Test für den gespeicherten Zugang, ist die Schnittstelle ab jetzt „geprüft“.
+      const stored = await readIntegration(provider.kind);
+      const storedSettings = stored ? readStoredSettings(stored.settings) : null;
+      let verifiedAt: string | null = null;
+      if (stored && storedSettings && stored.instanceUrl === instanceUrl && stored.username === username && storedSettings.authMode === authMode
+        && (typeof body.password !== "string" || !body.password) && JSON.stringify(storedSettings.source ?? null) === JSON.stringify(source ?? null)) {
+        const now = new Date();
+        await markIntegrationVerified(provider.kind, now);
+        verifiedAt = now.toISOString();
+      }
+      res.json({ ok: true, verifiedAt, message: "Verbindung erfolgreich: Anmeldung und Lesezugriff auf die CMDB funktionieren." });
     } catch (error) {
       next(error);
     }
@@ -177,7 +244,7 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
         return;
       }
       if (sourceHash !== description.sourceHash) {
-        res.status(409).json({ error: `Die Daten in ${provider.label} haben sich seit der Vorschau geändert. Bitte erneut prüfen.`, code: "SERVICENOW_SOURCE_CHANGED" });
+        res.status(409).json({ error: `Die Daten in ${provider.label} haben sich seit der Vorschau geändert. Bitte erneut prüfen.`, code: "SOURCE_CHANGED" });
         return;
       }
       const skipInvalid = firstQuery(req.query.skipInvalid) === "true";
@@ -193,13 +260,13 @@ export function createIntegrationRouter(options: IntegrationRouterOptions): Rout
     }
   });
 
-  router.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+  router.use((error: unknown, req: Request, res: Response, next: NextFunction) => {
     if (error instanceof IntegrationInputError) {
       res.status(error.status).json({ error: error.message });
       return;
     }
     if (error instanceof SourceSystemError) {
-      res.status(error.status).json({ error: error.message, code: "SERVICENOW_ERROR" });
+      res.status(error.status).json({ error: error.message, code: "SOURCE_SYSTEM_ERROR", source: providerFor(req.path.split("/")[1] ?? "")?.kind });
       return;
     }
     if (error instanceof SecretUnreadableError) {

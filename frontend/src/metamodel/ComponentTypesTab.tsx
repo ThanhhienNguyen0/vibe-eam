@@ -58,8 +58,8 @@ export function ComponentTypesTab({ groups, allComponentTypes, insights, layerFi
                     <summary>
                       <span className="mm-layer-row-icon"><LayerIcon layer={layer} size={17} /></span>
                       <h3>{displayLayerName(layer)} <span>({types.length})</span></h3>
-                      <span className="mm-layer-row-pill">{ruleIds.size} Regeln</span>
-                      <span className="mm-layer-row-pill">{viewpointIds.size} Sichten</span>
+                      <span className="mm-layer-row-pill">{ruleIds.size} {ruleIds.size === 1 ? "Regel" : "Regeln"}</span>
+                      <span className="mm-layer-row-pill">{viewpointIds.size} {viewpointIds.size === 1 ? "Sicht" : "Sichten"}</span>
                     </summary>
                     <div className="metamodel-component-grid">
                       {types.map((type) => {
@@ -98,8 +98,8 @@ export function ComponentTypesTab({ groups, allComponentTypes, insights, layerFi
                               </div>
                             )}
                             <footer>
-                              <span>{rules.length} Regeln</span>
-                              <span>{viewpoints.length} Sichten</span>
+                              <span>{rules.length} {rules.length === 1 ? "Regel" : "Regeln"}</span>
+                              <span>{viewpoints.length} {viewpoints.length === 1 ? "Sicht" : "Sichten"}</span>
                             </footer>
                           </button>
                         );

@@ -257,3 +257,33 @@ describe("#152 import respects the importing person's rights", () => {
     expect(row(unchanged, "relations", 2).status).toBe("unchanged");
   });
 });
+
+describe("LG-02: type change on import keeps connections and diagrams valid", () => {
+  it("rejects a type change that would break an existing connection", () => {
+    // app-1 uses data-1 – a Data Object may not use another Data Object.
+    const result = plan({ elements: [ELEMENT_HEADER, ["app-1", "", "Data Object", "ERP", "Core ERP", "", "", ""]] });
+    const planned = row(result, "elements", 2);
+    expect(planned.status).toBe("error");
+    expect(planned.errors.join(" ")).toMatch(/nicht mehr erlaubt.*ERP → Invoice/);
+    expect(result.nextState.components.find((item) => item.id === "app-1")?.componentTypeId).toBe("ct-app");
+  });
+
+  it("rejects a type change that the viewpoint of a diagram forbids", () => {
+    const state = sampleState();
+    state.viewpoints = [{ id: "vp-apps", name: "Nur Anwendungen", description: "", stakeholderRole: "", allowedComponentTypeIds: ["ct-app"], allowedConnectionTypeIds: [], requiredComponentTypeIds: [], requiredConnectionTypeIds: [], purpose: "" }];
+    state.diagrams.push({ id: "d-apps", name: "Anwendungslandschaft", description: "", metamodelId: "mm", viewpointId: "vp-apps", componentIds: ["app-2"], connectionIds: [], positions: {} });
+    const result = plan({ elements: [ELEMENT_HEADER, ["app-2", "", "Data Object", "CRM", "", "", "", ""]] }, state);
+    expect(row(result, "elements", 2)).toMatchObject({ status: "error" });
+    expect(row(result, "elements", 2).errors.join(" ")).toMatch(/Anwendungslandschaft \(Nur Anwendungen\)/);
+  });
+
+  it("allows a safe type change and drops properties the new type does not know", () => {
+    const state = sampleState();
+    state.components.push({ id: "app-3", name: "Alt", componentTypeId: "ct-app", description: "", properties: { owner: "IT" } });
+    const result = plan({ elements: [ELEMENT_HEADER, ["app-3", "", "Data Object", "Alt", "", "", "", "secret"]] }, state);
+    const planned = row(result, "elements", 2);
+    expect(planned.status).toBe("changed");
+    expect(planned.changes).toEqual(expect.arrayContaining([{ field: "Typ", from: "Application", to: "Data Object" }, { field: "owner", from: "IT", to: "" }]));
+    expect(result.nextState.components.find((item) => item.id === "app-3")).toMatchObject({ componentTypeId: "ct-data", properties: { classification: "secret" } });
+  });
+});

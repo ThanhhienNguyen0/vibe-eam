@@ -8,6 +8,9 @@ import {
   refreshIntegrationInfo,
   useIntegrationInfo,
   type AuthMode,
+  integrationStatus,
+  isMappableComponentType,
+  isMappableConnectionType,
   type IntegrationKind,
   type RestSourceConfig,
   type SyncHistoryEntry,
@@ -158,6 +161,8 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
   const [skipInvalid, setSkipInvalid] = useState(false);
   const [removeMissing, setRemoveMissing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<RowStatus | "all">("all");
+  /** Zugang (Adresse, Benutzer, Anmeldeart, Datenquelle), mit dem der letzte Test in dieser Sitzung geklappt hat. */
+  const [testedAccess, setTestedAccess] = useState<string | null>(null);
 
   const apply = useCallback((next: ServiceNowConfig) => {
     setConfig(next);
@@ -186,9 +191,10 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
 
-  const componentTypes = useMemo(() => sidebarState.componentTypes.filter((type) => !type.isAbstract), [sidebarState.componentTypes]);
+  const componentTypes = useMemo(() => sidebarState.componentTypes.filter(isMappableComponentType), [sidebarState.componentTypes]);
+  const connectionTypes = useMemo(() => sidebarState.connectionTypes.filter(isMappableConnectionType), [sidebarState.connectionTypes]);
   const typeName = (id: string) => componentTypes.find((type) => type.id === id)?.name ?? "– unbekannter Typ –";
-  const connectionName = (id: string) => sidebarState.connectionTypes.find((type) => type.id === id)?.name ?? "– unbekannter Typ –";
+  const connectionName = (id: string) => connectionTypes.find((type) => type.id === id)?.name ?? "– unbekannter Typ –";
   // Eigenschaften der zugeordneten Typen – nur dorthin kann ein Feld geschrieben werden.
   const propertyOptions = useMemo(() => {
     const mapped = new Set((settings?.classMappings ?? []).map((mapping) => mapping.componentTypeId));
@@ -207,18 +213,22 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
   const missingPassword = !!config && !!settings && (!config.hasPassword || form.instanceUrl.trim() !== config.instanceUrl
     || form.username.trim() !== config.username || settings.authMode !== config.settings.authMode) && !form.password;
 
+  const accessKey = JSON.stringify([form.instanceUrl.trim(), form.username.trim(), form.password, settings?.authMode, settings?.source ?? null]);
+
   async function save(): Promise<boolean> {
     if (!config || !settings) return false;
     setBusy("save");
     setSaveNotice(null);
     try {
-      await integrationApi.save({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings, config.version);
+      const saved = await integrationApi.save({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings, config.version);
       apply(await integrationApi.get());
       void refreshIntegrationInfo(kind);
       setPreview(null);
       setResult(null);
       setTestNotice(null);
-      setSaveNotice({ tone: "ok", text: `Gespeichert. ${secret.nominative} liegt verschlüsselt auf dem Server.` });
+      setSaveNotice(saved.verificationError
+        ? { tone: "error", text: `Gespeichert, aber die Verbindung funktioniert noch nicht: ${saved.verificationError}` }
+        : { tone: "ok", text: `Gespeichert. ${secret.nominative} liegt verschlüsselt auf dem Server.` });
       return true;
     } catch (cause) {
       setSaveNotice({ tone: "error", text: message(cause, "Speichern fehlgeschlagen.") });
@@ -236,14 +246,31 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
     scope: "page"
   } : null);
 
+  /** SN-04: Verwerfen lädt den aktuellen Serverstand – nach einem Versionskonflikt ist das die einzige Grundlage, die sich speichern lässt. */
+  async function discard() {
+    setSaveNotice(null);
+    setTestNotice(null);
+    setTestedAccess(null);
+    await load();
+    void refreshIntegrationInfo(kind);
+  }
+
   async function testConnection() {
     setBusy("test");
     setTestNotice(null);
     try {
       const response = await integrationApi.test({ ...form, instanceUrl: form.instanceUrl.trim(), username: form.username.trim() }, settings?.authMode ?? "basic", settings?.source);
       setTestNotice({ tone: "ok", text: response.message });
+      setTestedAccess(accessKey);
+      if (response.verifiedAt) {
+        const verifiedAt = response.verifiedAt;
+        setConfig((current) => (current ? { ...current, settings: { ...current.settings, verifiedAt } } : current));
+        setSettings((current) => (current ? { ...current, verifiedAt } : current));
+        void refreshIntegrationInfo(kind);
+      }
     } catch (cause) {
       setTestNotice({ tone: "error", text: message(cause, "Der Verbindungstest ist fehlgeschlagen.") });
+      setTestedAccess(null);
     } finally {
       setBusy("");
     }
@@ -291,6 +318,14 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
   if (!config || !settings) return <section className="home-view integrations-view"><div className="int-page">{switcher}<p className="muted">Lade CMDB Integration…</p></div></section>;
 
   const locked = busy !== "";
+  const status = integrationStatus(config);
+  const mappingProblems = config.mappingIssues ?? [];
+  const maxItemsError = !Number.isInteger(settings.maxItems) || settings.maxItems < 1 || settings.maxItems > 5000
+    ? "Bitte eine ganze Zahl von 1 bis 5000 eingeben." : null;
+  // Gleicher Zugang wie gespeichert und schon geprüft – oder gerade erfolgreich getestet.
+  const sameAccess = form.instanceUrl.trim() === config.instanceUrl && form.username.trim() === config.username && !form.password
+    && settings.authMode === config.settings.authMode;
+  const connectionWorks = testedAccess === accessKey || (sameAccess && (!!config.settings.verifiedAt || !!config.lastSyncAt));
   const canPreview = config.canSync && config.configured && !dirty && !locked;
   const removing = !!preview && removeMissing && preview.removableCount > 0;
   const importReady = !!preview && (preview.canCommit || (preview.canCommitValidOnly && skipInvalid) || (preview.errorCount === 0 && removing));
@@ -315,7 +350,7 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
           <div className="int-header-text">
             <h2>
               {meta.title}
-              <span className={`int-pill${config.configured ? " int-pill--ok" : ""}`}>{config.configured ? "Eingerichtet" : "Nicht eingerichtet"}</span>
+              <span className={`int-pill${status.tone === "ok" ? " int-pill--ok" : status.tone === "warn" ? " int-pill--warn" : ""}`}>{status.label}</span>
             </h2>
             <p>
               {meta.description}
@@ -329,6 +364,21 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
             <div><dt>Letzter Abgleich</dt><dd>{lastSyncText}</dd></div>
             <div><dt>Automatischer Abgleich</dt><dd>{config.settings.autoSync ? "Täglich" : "Aus"}</dd></div>
           </dl>
+        )}
+        {mappingProblems.length > 0 && (
+          <div className="int-alert" role="status">
+            <TriangleAlert size={16} aria-hidden="true" />
+            <span>
+              <strong>Zuordnung unvollständig – der Abgleich ruht.</strong>{" "}
+              {mappingProblems.join(" ")} Bitte unten neu zuordnen und speichern.
+            </span>
+          </div>
+        )}
+        {config.configured && status.label === "Gespeichert, nicht geprüft" && mappingProblems.length === 0 && (
+          <div className="int-alert" role="status">
+            <TriangleAlert size={16} aria-hidden="true" />
+            <span>Die Verbindung hat mit diesem Zugang noch nie funktioniert. Bitte „Verbindung testen“ – der tägliche Abgleich lässt sich erst danach einschalten.</span>
+          </div>
         )}
         {lastAttemptFailed && (
           <div className="int-alert" role="status">
@@ -444,15 +494,15 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
                     <ArrowRight size={16} className="int-map-arrow" aria-hidden="true" />
                     <select className="int-input" aria-label="Verbindungstyp" value={mapping.connectionTypeId} disabled={locked}
                       onChange={(event) => updateSettings({ relationMappings: settings.relationMappings.map((item, i) => (i === index ? { ...item, connectionTypeId: event.target.value } : item)) })}>
-                      {!sidebarState.connectionTypes.some((type) => type.id === mapping.connectionTypeId) && <option value={mapping.connectionTypeId}>– bitte wählen –</option>}
-                      {sidebarState.connectionTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
+                      {!connectionTypes.some((type) => type.id === mapping.connectionTypeId) && <option value={mapping.connectionTypeId}>– bitte wählen –</option>}
+                      {connectionTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
                     </select>
                     <button type="button" className="int-icon-btn" title="Zeile entfernen" aria-label={`${mapping.relationType || "Zeile"} entfernen`} disabled={locked}
                       onClick={() => updateSettings({ relationMappings: settings.relationMappings.filter((_, i) => i !== index) })}><Trash2 size={15} /></button>
                   </div>
                 ))}
                 <button type="button" className="int-add-btn" disabled={locked}
-                  onClick={() => updateSettings({ relationMappings: [...settings.relationMappings, { relationType: "", connectionTypeId: sidebarState.connectionTypes[0]?.id ?? "" }] })}>
+                  onClick={() => updateSettings({ relationMappings: [...settings.relationMappings, { relationType: "", connectionTypeId: connectionTypes[0]?.id ?? "" }] })}>
                   <Plus size={14} /> {meta.addRelation}
                 </button>
               </div>
@@ -493,16 +543,20 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
                 </label>
                 <label className="int-field">
                   <span className="int-label">Höchstens {meta.itemsWord}</span>
-                  <input className="int-input" type="number" min={1} max={5000} value={settings.maxItems} disabled={locked}
+                  <input className={`int-input${maxItemsError ? " int-input--error" : ""}`} type="number" min={1} max={5000} value={settings.maxItems} disabled={locked}
+                    aria-invalid={maxItemsError ? true : undefined} aria-describedby="sn-max-help"
                     onChange={(event) => updateSettings({ maxItems: Number(event.target.value) })} />
-                  <small className="int-help">1 bis 5000 je Abgleich</small>
+                  <small id="sn-max-help" className={maxItemsError ? "int-help int-help--error" : "int-help"}>{maxItemsError ?? "1 bis 5000 je Abgleich"}</small>
                 </label>
               </div>
               <label className="int-toggle">
-                <input type="checkbox" checked={settings.autoSync} disabled={locked} onChange={(event) => updateSettings({ autoSync: event.target.checked })} />
+                <input type="checkbox" checked={settings.autoSync} disabled={locked || (!settings.autoSync && !connectionWorks)} onChange={(event) => updateSettings({ autoSync: event.target.checked })} />
                 <span>
                   <strong>Täglich automatisch abgleichen</strong>
-                  <small>Übernimmt nur gültige Einträge und entfernt nie etwas. Im Protokoll steht „{meta.compound}-Abgleich (automatisch)“.</small>
+                  <small>
+                    Übernimmt nur gültige Einträge und entfernt nie etwas. Im Protokoll steht „{meta.compound}-Abgleich (automatisch)“.
+                    {!connectionWorks && " Erst verfügbar, wenn der Verbindungstest erfolgreich war."}
+                  </small>
                 </span>
               </label>
               <datalist id="sn-classes">{meta.classSuggestions.map((item) => <option key={item} value={item} />)}</datalist>
@@ -521,8 +575,8 @@ export default function IntegrationsView({ kind, switcher, sidebarState, onModel
                 <InlineNotice notice={saveNotice} />
                 {dirty && (
                   <div className="int-savebar-actions">
-                    <button type="button" className="int-btn" onClick={() => { apply(config); setSaveNotice(null); }} disabled={locked}>Verwerfen</button>
-                    <button type="button" className="int-btn int-btn--primary" onClick={() => void save()} disabled={missingPassword || locked}>
+                    <button type="button" className="int-btn" onClick={() => void discard()} disabled={locked}>Verwerfen</button>
+                    <button type="button" className="int-btn int-btn--primary" onClick={() => void save()} disabled={missingPassword || locked || !!maxItemsError}>
                       {busy === "save" ? "Speichere…" : "Einstellungen speichern"}
                     </button>
                   </div>
@@ -668,10 +722,12 @@ export function IntegrationsArea({ sidebarState, onModelChanged }: Omit<Props, "
 function ProviderTab({ kind, active, onSelect }: { kind: IntegrationKind; active: boolean; onSelect: () => void }) {
   const info = useIntegrationInfo(kind);
   const failed = !!info?.lastSyncSummary?.error;
+  const status = integrationStatus(info);
   return (
-    <button type="button" className={active ? "active" : undefined} aria-pressed={active} onClick={onSelect}>
+    <button type="button" className={active ? "active" : undefined} aria-pressed={active} onClick={onSelect} title={info?.configured ? status.label : undefined}>
       {PROVIDERS[kind].tabLabel}
-      {info?.configured && <span className="int-provider-state" aria-label="eingerichtet" role="img" />}
+      {status.tone === "ok" && <span className="int-provider-state" aria-label="eingerichtet" role="img" />}
+      {status.tone === "warn" && <span className="int-provider-state int-provider-state--warn" aria-label={status.label} role="img" />}
       {failed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
     </button>
   );

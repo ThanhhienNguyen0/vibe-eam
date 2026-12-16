@@ -10,6 +10,8 @@ export interface ConfirmRequest {
   notes?: string[];
   confirmLabel?: string;
   tone?: "danger" | "default";
+  /** Nur ein Hinweis, warum etwas nicht geht: einziger Knopf „Verstanden“, Ergebnis immer false. */
+  blocked?: boolean;
 }
 
 type Confirm = (request: ConfirmRequest) => Promise<boolean>;
@@ -18,6 +20,10 @@ function nativeConfirm(request: ConfirmRequest): Promise<boolean> {
   const lines = [request.title, "", request.message];
   if (request.items?.length) lines.push("", request.itemsLabel ?? "", ...request.items.map((item) => `  • ${item}`));
   if (request.notes?.length) lines.push("", ...request.notes);
+  if (request.blocked) {
+    window.alert(lines.join("\n"));
+    return Promise.resolve(false);
+  }
   return Promise.resolve(window.confirm(lines.join("\n")));
 }
 
@@ -75,10 +81,16 @@ export function ConfirmDialog({
         )}
         {request.notes?.map((note) => <p key={note} className="muted confirm-dialog-note">{note}</p>)}
         <div className="diagram-suggestion-actions confirm-dialog-actions">
-          <button ref={cancelRef} onClick={() => onResolve(false)}>Abbrechen</button>
-          <button className={danger ? "confirm-dialog-danger-btn" : "sb-save-btn confirm-dialog-primary-btn"} onClick={() => onResolve(true)}>
-            {request.confirmLabel ?? "Bestätigen"}
-          </button>
+          {request.blocked ? (
+            <button ref={cancelRef} className="sb-save-btn confirm-dialog-primary-btn" onClick={() => onResolve(false)}>Verstanden</button>
+          ) : (
+            <>
+              <button ref={cancelRef} onClick={() => onResolve(false)}>Abbrechen</button>
+              <button className={danger ? "confirm-dialog-danger-btn" : "sb-save-btn confirm-dialog-primary-btn"} onClick={() => onResolve(true)}>
+                {request.confirmLabel ?? "Bestätigen"}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

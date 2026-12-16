@@ -23,7 +23,8 @@ export type ServiceNowSettings = IntegrationSettings;
 export const RESERVED_FIELDS = new Set(["sys_id", "name", "short_description", "sys_class_name"]);
 
 export const SERVICENOW_RULES: MappingRules = {
-  className: /^[a-z][a-z0-9_]{1,79}$/,
+  // Nur Tabellen der CMDB-Hierarchie (cmdb_ci…) – sys_user & Co. würden Personendaten ins EAM holen.
+  className: /^cmdb_ci(?:_[a-z0-9_]{1,72})?$/,
   classLabel: "CI-Klassen",
   classExample: "cmdb_ci_server",
   relationType: /^[^\n\r^]{1,100}::[^\n\r^]{1,100}$/,

@@ -67,6 +67,12 @@ export function apiSecurity(authenticate: RequestHandler): RequestHandler {
     if (policy?.permission === "public") return next();
     void authenticate(req, res, (error?: unknown) => {
       if (error) return next(error);
+      // SEC-04: Angemeldete erfahren, dass es eine Route nicht gibt (404) oder die Methode nicht passt (405) – statt eines irreführenden 403.
+      if (req.user && !policy) {
+        const otherMethod = ROUTE_POLICIES.some((item) => resolvePolicy(item.method, req.path) === item);
+        res.status(otherMethod ? 405 : 404).json({ error: otherMethod ? "Diese Methode wird hier nicht unterstützt." : "Diese Schnittstelle gibt es nicht." });
+        return;
+      }
       if (!req.user || !policy || !meets(req.user.grants, policy.permission)) {
         res.status(403).json({ error: "You do not have permission for this action." });
         return;

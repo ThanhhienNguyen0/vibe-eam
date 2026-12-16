@@ -85,7 +85,12 @@ function relationVerb(name: string): string {
     realizes: "realize",
     "responsible_for": "be responsible for",
     "interested_in": "be interested in",
-    "depends_on": "depend on"
+    "depends_on": "depend on",
+    "runs on": "run on",
+    "communicates with": "communicate with",
+    owns: "own",
+    supports: "support",
+    "reports_to": "report to"
   };
   return map[name] ?? name;
 }
@@ -279,6 +284,24 @@ export function connectionsInvalidAfterTypeChange(
     });
 }
 
+/**
+ * LG-02: Diagramme, deren Viewpoint die Komponente mit dem neuen Typ nicht mehr zuließe.
+ * Gibt die Namen der betroffenen Diagramme zurück (leere Liste = Typwechsel ist für alle Diagramme in Ordnung).
+ */
+export function diagramsRejectingTypeChange(state: SidebarState, componentId: string, componentTypeId: string): string[] {
+  const changed: SidebarState = {
+    ...state,
+    components: state.components.map((component) => component.id === componentId ? { ...component, componentTypeId } : component)
+  };
+  return state.diagrams.flatMap((diagram) => {
+    if (!diagram.viewpointId || !diagram.componentIds.includes(componentId)) return [];
+    const viewpoint = state.viewpoints.find((item) => item.id === diagram.viewpointId);
+    if (!viewpoint) return [];
+    const result = validateViewpointCompliance({ ...diagram, componentIds: [componentId], connectionIds: [] }, viewpoint, changed);
+    return result.errors.some((item) => item.affectedEntityId === componentId) ? [`${diagram.name} (${viewpoint.name})`] : [];
+  });
+}
+
 export function validateViewpointCompliance(
   diagram: Diagram,
   viewpoint: Viewpoint,
@@ -370,7 +393,7 @@ export function validateRequiredRules(
     const min = rule.minOccurrences ?? 1;
     if (count < min) {
       result.missingRequiredConnectionRuleIds.push(rule.id);
-      add(result, message("error", "REQUIRED_CONNECTION_RULE_MISSING", `${viewpoint.name} requires ${rule.description}.`, diagram.id, rule.id, "required-rule", "connection-rule"));
+      add(result, message("error", "REQUIRED_CONNECTION_RULE_MISSING", `${viewpoint.name} requires ${rule.description.replace(/\.+$/, "")}.`, diagram.id, rule.id, "required-rule", "connection-rule"));
     }
     if (typeof rule.maxOccurrences === "number" && count > rule.maxOccurrences) {
       add(result, message(rule.severity, "CONNECTION_RULE_MAX_EXCEEDED", `${rule.description} may occur at most ${rule.maxOccurrences} times.`, diagram.id, rule.id, "required-rule", "connection-rule"));

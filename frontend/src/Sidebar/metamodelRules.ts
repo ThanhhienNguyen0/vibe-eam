@@ -76,7 +76,12 @@ function relationVerb(name: string): string {
     realizes: "realize",
     "responsible_for": "be responsible for",
     "interested_in": "be interested in",
-    "depends_on": "depend on"
+    "depends_on": "depend on",
+    "runs on": "run on",
+    "communicates with": "communicate with",
+    owns: "own",
+    supports: "support",
+    "reports_to": "report to"
   };
   return map[name] ?? name;
 }
@@ -372,7 +377,7 @@ export function validateRequiredRules(diagram: Diagram, viewpoint: Viewpoint, st
     const min = rule.minOccurrences ?? 1;
     if (count < min) {
       result.missingRequiredConnectionRuleIds.push(rule.id);
-      add(result, message("error", "REQUIRED_CONNECTION_RULE_MISSING", `${viewpoint.name} requires ${rule.description}.`, diagram.id, rule.id, "required-rule", "connection-rule"));
+      add(result, message("error", "REQUIRED_CONNECTION_RULE_MISSING", `${viewpoint.name} requires ${rule.description.replace(/\.+$/, "")}.`, diagram.id, rule.id, "required-rule", "connection-rule"));
     }
     if (typeof rule.maxOccurrences === "number" && count > rule.maxOccurrences) add(result, message(rule.severity, "CONNECTION_RULE_MAX_EXCEEDED", `${rule.description} may occur at most ${rule.maxOccurrences} times.`, diagram.id, rule.id, "required-rule", "connection-rule"));
   }
