@@ -108,9 +108,20 @@ export class AuthService {
 
 }
 
+/** SEC-01: häufige oder triviale Passwörter (Auszug der meistgenutzten), unabhängig von Groß-/Kleinschreibung. */
+const COMMON_PASSWORDS = new Set([
+  "password", "passwort", "password1", "password123", "passwort1", "passwort123", "12345678", "123456789", "1234567890",
+  "qwertz123", "qwerty123", "qwertzuiop", "qwertyuiop", "asdfghjkl", "11111111", "00000000", "iloveyou", "sunshine1",
+  "letmein1", "welcome1", "willkommen", "willkommen1", "hallo123", "admin123", "administrator", "changeme", "abc12345",
+  "geheim123", "test1234", "testtest", "football", "baseball", "superman", "trustno1", "master123", "eam12345"
+]);
+
 export function validatePassword(password: string): void {
   if (password.length < 8) throw new AuthHttpError(400, "Password must contain at least 8 characters.");
   if (Buffer.byteLength(password, "utf8") > 72) throw new AuthHttpError(400, "Password must not exceed 72 UTF-8 bytes.");
+  if (new Set(password).size < 4 || COMMON_PASSWORDS.has(password.toLowerCase())) {
+    throw new AuthHttpError(400, "Dieses Passwort ist zu leicht zu erraten. Bitte ein weniger verbreitetes Passwort mit mindestens 4 verschiedenen Zeichen wählen.");
+  }
 }
 
 export function hashLocalPassword(password: string): Promise<string> {

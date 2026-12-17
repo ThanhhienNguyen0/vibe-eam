@@ -40,8 +40,9 @@ export class ServiceNowClient implements SourceClient {
         headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ grant_type: "client_credentials", client_id: username, client_secret: password }).toString()
       });
-    } catch {
-      throw new ServiceNowError("ServiceNow ist nicht erreichbar. Adresse und Netzwerk prüfen.", 504);
+    } catch (error) {
+      const timeout = error instanceof Error && error.name === "TimeoutError";
+      throw new ServiceNowError(timeout ? "ServiceNow antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "ServiceNow ist nicht erreichbar. Adresse und Netzwerk prüfen.", timeout ? 504 : 502);
     }
     const body = await response.json().catch(() => ({})) as { access_token?: unknown; expires_in?: unknown; error?: unknown };
     if (response.status === 401 || body.error === "invalid_client" || body.error === "access_denied") {
@@ -74,7 +75,7 @@ export class ServiceNowClient implements SourceClient {
       });
     } catch (error) {
       const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-      throw new ServiceNowError(timeout ? "ServiceNow antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "ServiceNow ist nicht erreichbar. Adresse und Netzwerk prüfen.", 504);
+      throw new ServiceNowError(timeout ? "ServiceNow antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "ServiceNow ist nicht erreichbar. Adresse und Netzwerk prüfen.", timeout ? 504 : 502);
     }
     if (response.status === 401) {
       this.token = null;

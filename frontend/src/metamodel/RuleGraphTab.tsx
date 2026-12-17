@@ -356,7 +356,7 @@ function RuleCatalog({ rules, viewpoints, onSelect }: { rules: EdgeRule[]; viewp
           <h3>Vollständiger Regelkatalog</h3>
           <p>Diese Tabelle deckt alle aktuell gefilterten Regeln ab. Die Grafik darüber gruppiert nur zur Orientierung.</p>
         </div>
-        <span>{rules.length} Regeln</span>
+        <span>{rules.length} {rules.length === 1 ? "Regel" : "Regeln"}</span>
       </div>
       <div className="metamodel-table-wrap">
         <table>

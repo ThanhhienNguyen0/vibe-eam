@@ -151,3 +151,58 @@ export function simpleDeleteConfirmation(subject: string, name: string, conseque
     tone: "danger"
   };
 }
+
+const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
+
+/**
+ * LG-01: Löschen eines Komponenten- oder Verbindungstyps. Benutzte Typen lassen sich nicht löschen (nur Hinweis);
+ * bei unbenutzten nennt der Dialog, welche Regeln und Viewpoints mitgeändert werden.
+ */
+export function deleteTypeConfirmation(
+  kind: "component" | "connection",
+  typeId: string,
+  name: string,
+  state: Pick<SidebarState, "components" | "connections" | "connectionRules" | "viewpoints"> & Partial<Pick<SidebarState, "validationRules">>
+): ConfirmRequest {
+  const subject = kind === "component" ? "Komponenten-Typ" : "Verbindungs-Typ";
+  const users = kind === "component"
+    ? state.components.filter((item) => item.componentTypeId === typeId)
+    : state.connections.filter((item) => item.connectionTypeId === typeId);
+  if (users.length > 0) {
+    const shown = users.slice(0, 8).map((item) => item.name || "(ohne Namen)");
+    return {
+      title: `${subject} wird noch verwendet`,
+      message: `„${name}“ kann nicht gelöscht werden, solange ${kind === "component" ? count(users.length, "Komponente", "Komponenten") : count(users.length, "Verbindung", "Verbindungen")} diesen Typ ${users.length === 1 ? "hat" : "haben"}.`,
+      itemsLabel: users.length > shown.length ? `Zum Beispiel (${shown.length} von ${users.length}):` : "Betroffen:",
+      items: shown,
+      notes: [kind === "component"
+        ? "Bitte die Komponenten zuerst löschen oder einem anderen Typ zuweisen."
+        : "Bitte die Verbindungen zuerst löschen oder einen anderen Typ wählen."],
+      blocked: true,
+      tone: "default"
+    };
+  }
+  const rules = state.connectionRules.filter((rule) => kind === "component"
+    ? rule.sourceComponentTypeId === typeId || rule.targetComponentTypeId === typeId
+    : rule.connectionTypeId === typeId).length;
+  const validations = (state.validationRules ?? []).filter((rule) => kind === "component"
+    ? rule.sourceComponentTypeId === typeId || rule.targetComponentTypeId === typeId
+    : rule.requiredConnectionTypeId === typeId).length;
+  const viewpoints = state.viewpoints.filter((viewpoint) => kind === "component"
+    ? viewpoint.allowedComponentTypeIds.includes(typeId) || viewpoint.requiredComponentTypeIds.includes(typeId)
+    : viewpoint.allowedConnectionTypeIds.includes(typeId) || viewpoint.requiredConnectionTypeIds.includes(typeId)).length;
+  const effects = [
+    ...(rules > 0 ? [`${count(rules, "Connection Rule", "Connection Rules")} ${rules === 1 ? "wird" : "werden"} gelöscht.`] : []),
+    ...(validations > 0 ? [`${count(validations, "Validierungsregel", "Validierungsregeln")} ${validations === 1 ? "wird" : "werden"} gelöscht.`] : []),
+    ...(viewpoints > 0 ? [`Aus ${count(viewpoints, "Viewpoint", "Viewpoints")} wird der Typ entfernt.`] : [])
+  ];
+  return {
+    title: `${subject} löschen?`,
+    message: `${subject} „${name}“ wird endgültig gelöscht. Das lässt sich nicht rückgängig machen.`,
+    itemsLabel: effects.length > 0 ? "Folgen:" : undefined,
+    items: effects.length > 0 ? effects : undefined,
+    notes: effects.length === 0 ? ["Der Typ wird nirgends verwendet."] : undefined,
+    confirmLabel: "Endgültig löschen",
+    tone: "danger"
+  };
+}

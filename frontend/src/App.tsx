@@ -280,7 +280,7 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
   const serviceNow = useIntegrationInfo("servicenow");
   const jiraAssets = useIntegrationInfo("jira-assets");
   const restCmdb = useIntegrationInfo("rest");
-  const integrationFailed = [serviceNow, jiraAssets, restCmdb].some((info) => !!info?.lastSyncSummary?.error);
+  const integrationFailed = [serviceNow, jiraAssets, restCmdb].some((info) => !!info?.lastSyncSummary?.error || (info?.mappingIssues ?? []).length > 0);
 
   /** Öffnet, was ein Link beschreibt – oder erklärt verständlich, warum das nicht geht. */
   const applyLink = useCallback((link: DeepLink) => {
@@ -500,14 +500,14 @@ export function EamWorkspace({ user, onLogout, onRoleChanged, onPreview, current
             className={`tabs-diagram-tab${!activeDiagram && workspaceView === "metamodel" ? " active" : ""}`}
             onClick={() => switchArea("metamodel")}
           >
-            <GitBranch size={14} /> Metamodel
+            <GitBranch size={14} /> Metamodell
           </button>}
           {canManageUsers && <button className={`tabs-diagram-tab${workspaceView === "users" ? " active" : ""}`} onClick={() => switchArea("users")}>Nutzerverwaltung</button>}
           {canReadAudit && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "audit" ? " active" : ""}`} onClick={() => switchArea("audit")}><ScrollText size={14} /> Protokoll</button>}
           {canOpenIntegrations && <button className={`tabs-diagram-tab${!activeDiagram && workspaceView === "integrations" ? " active" : ""}`} onClick={() => switchArea("integrations")}
-            title={integrationFailed ? "Der letzte ServiceNow-Abgleich ist fehlgeschlagen" : undefined}>
+            title={integrationFailed ? "Eine CMDB-Anbindung braucht Aufmerksamkeit (Abgleich fehlgeschlagen oder Zuordnung unvollständig)" : undefined}>
             <Plug size={14} /> CMDB Integration
-            {integrationFailed && <span className="tab-alert-dot" role="img" aria-label="Letzter Abgleich fehlgeschlagen" />}
+            {integrationFailed && <span className="tab-alert-dot" role="img" aria-label="CMDB-Anbindung braucht Aufmerksamkeit" />}
           </button>}
         </nav>
         {activeDiagram && (
@@ -734,7 +734,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (result: { token: st
   return (
     <div className="auth-shell">
       <form className="auth-card" onSubmit={submit}>
-        <div className="auth-brand"><GitBranch size={28} /><div><h1>EAM Prototype</h1><p>Unternehmensarchitektur sicher modellieren</p></div></div>
+        <div className="auth-brand"><GitBranch size={28} /><div><h1>EAM Prototype</h1><p>Leichtgewichtige Architektur-Modellierung</p></div></div>
         <div className="auth-tabs">
           <button type="button" className={mode === "login" ? "active" : ""} onClick={() => { setMode("login"); setError(""); }}>Anmelden</button>
           <button type="button" className={mode === "register" ? "active" : ""} onClick={() => { setMode("register"); setError(""); }}>Registrieren</button>

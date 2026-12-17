@@ -34,6 +34,7 @@ import {
   deleteConnectionConfirmation,
   removeComponentFromState,
   simpleDeleteConfirmation,
+  deleteTypeConfirmation,
   removeConnectionFromState,
   uniqueName
 } from "./repositoryReferences";
@@ -270,6 +271,7 @@ function RenameRow({
           className={`sb-rename-input${errorMessage ? " sb-rename-input--error" : message ? " sb-rename-input--warning" : ""}`}
           autoFocus
           value={value}
+          maxLength={200}
           aria-invalid={message ? true : undefined}
           onChange={(e) => setValue(e.target.value)}
           onFocus={(e) => e.target.select()}
@@ -614,21 +616,30 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
 
   // ── Delete helpers (mit Bestätigung – Fehlervermeidung) ──────────────────
 
-  async function deleteComponentType(id: string) {
-    const name = componentTypes.find((c) => c.id === id)?.name ?? "Typ";
-    if (!await confirm(simpleDeleteConfirmation("Komponenten-Typ", name))) return;
-    await sidebarApi.deleteComponentType(id);
-    onStateChange({ ...sidebarState, componentTypes: componentTypes.filter((c) => c.id !== id) });
-    announceInSidebar(feedbackTarget("componentType", id), `Komponenten-Typ „${name}“ endgültig gelöscht.`, "danger");
+  // LG-01: benutzte Typen lassen sich nicht löschen; sonst nennt der Dialog die Folgen. Der Server prüft zusätzlich CMDB-Zuordnungen.
+  async function deleteType(kind: "component" | "connection", id: string) {
+    const target = kind === "component" ? "componentType" : "connectionType";
+    const name = (kind === "component" ? componentTypes : connectionTypes).find((c) => c.id === id)?.name ?? "Typ";
+    if (!await confirm(deleteTypeConfirmation(kind, id, name, sidebarState))) return;
+    try {
+      if (kind === "component") await sidebarApi.deleteComponentType(id);
+      else await sidebarApi.deleteConnectionType(id);
+    } catch (error) {
+      await confirm({
+        title: `${kind === "component" ? "Komponenten" : "Verbindungs"}-Typ nicht gelöscht`,
+        message: error instanceof Error ? error.message : "Der Typ konnte nicht gelöscht werden.",
+        blocked: true,
+        tone: "default"
+      });
+      return;
+    }
+    // Regeln und Viewpoints hat der Server mitgeändert – frisch laden statt nachbauen.
+    onStateChange(await sidebarApi.getAll());
+    announceInSidebar(feedbackTarget(target, id), `${kind === "component" ? "Komponenten" : "Verbindungs"}-Typ „${name}“ endgültig gelöscht.`, "danger");
   }
 
-  async function deleteConnectionType(id: string) {
-    const name = connectionTypes.find((c) => c.id === id)?.name ?? "Typ";
-    if (!await confirm(simpleDeleteConfirmation("Verbindungs-Typ", name))) return;
-    await sidebarApi.deleteConnectionType(id);
-    onStateChange({ ...sidebarState, connectionTypes: connectionTypes.filter((c) => c.id !== id) });
-    announceInSidebar(feedbackTarget("connectionType", id), `Verbindungs-Typ „${name}“ endgültig gelöscht.`, "danger");
-  }
+  const deleteComponentType = (id: string) => deleteType("component", id);
+  const deleteConnectionType = (id: string) => deleteType("connection", id);
 
   async function deleteViewpoint(id: string) {
     const name = viewpoints.find((v) => v.id === id)?.name ?? "Viewpoint";
@@ -1004,7 +1015,7 @@ export default function Sidebar({ onSelect, selection, sidebarState, onStateChan
         open={isOpen("connectionRules")}
         onToggle={() => toggle("connectionRules")}
         onAdd={access.can("connectionRule", "create") ? addConnectionRule : undefined}
-        addTitle={componentTypes.length < 2 || connectionTypes.length === 0 ? "Benotigt Component Types und Connection Types" : "Neue Connection Rule"}
+        addTitle={componentTypes.length < 2 || connectionTypes.length === 0 ? "Benötigt mindestens zwei Komponenten-Typen und einen Verbindungs-Typ" : "Neue Connection Rule"}
         active={isActive({ kind: "connectionRules" })}
         count={connectionRules.length}
       >

@@ -82,6 +82,9 @@ describe("REQ-02 duplicate warnings in the components API", () => {
 
   beforeEach(() => {
     repositoryComponents.splice(0, repositoryComponents.length, component("existing", "Customer Portal"));
+    repositoryTypes.splice(0, repositoryTypes.length,
+      { id: "ct-app", name: "Application", color: "#2563eb", icon: "app", description: "", customPropertyKeys: [] },
+      { id: "ct-capability", name: "Business Capability", color: "#16a34a", icon: "capability", description: "", customPropertyKeys: [] });
     store.addComponent.mockReset().mockImplementation(async (input: ComponentInstance) => input);
     store.updateComponent.mockReset().mockImplementation(async (id: string, patch: Partial<ComponentInstance>) => {
       const existing = repositoryComponents.find((item) => item.id === id);

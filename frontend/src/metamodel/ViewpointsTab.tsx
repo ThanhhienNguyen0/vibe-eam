@@ -74,7 +74,7 @@ export function ViewpointsTab({ viewpoints, viewpointRules, componentTypes, conn
                     )}
                     <div className="mm-viewpoint-meta">
                       <span><Boxes size={13} /> {rule.allowedComponentTypeIds.length} Typen</span>
-                      <span><GitBranch size={13} /> {allowedRuleCount} Regeln</span>
+                      <span><GitBranch size={13} /> {allowedRuleCount} {allowedRuleCount === 1 ? "Regel" : "Regeln"}</span>
                       <span><ShieldCheck size={13} /> {rule.requiredComponentTypeIds.length > 0 ? `${rule.requiredComponentTypeIds.length} Pflicht-Typen` : "Keine Pflicht-Typen"}</span>
                     </div>
                     <details className="mm-inline-details">

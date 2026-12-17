@@ -1,5 +1,5 @@
 import type { SidebarState } from "../Sidebar/sidebarTypes.js";
-import { AUTH_MODES, IntegrationInputError, type AuthMode, type ClassMapping, type FieldMapping, type IntegrationProvider, type IntegrationSettings, type RelationMapping } from "./provider.js";
+import { AUTH_MODES, IntegrationInputError, isMappableComponentType, isMappableConnectionType, type AuthMode, type ClassMapping, type FieldMapping, type IntegrationProvider, type IntegrationSettings, type RelationMapping } from "./provider.js";
 
 /** Einstellungen einer Schnittstelle (#157) prüfen und lesen – gleich für alle Quellsysteme, Regeln je System. */
 export const MAX_ITEMS_LIMIT = 5000;
@@ -9,12 +9,17 @@ const MAX_MAPPINGS = 50;
 const IMPORT_COLUMNS = new Set(["id", "externeid", "externalid", "extid", "name", "bezeichnung", "beschreibung", "description", "typ", "type", "elementtyp", "komponententyp"]);
 
 /** Prüft die Einstellungen aus einer Anfrage gegen das aktuelle Metamodell. */
-export function parseSettings(input: unknown, state: Pick<SidebarState, "componentTypes" | "connectionTypes">, provider: Pick<IntegrationProvider, "rules" | "authModes" | "parseSource">): IntegrationSettings {
+export function parseSettings(
+  input: unknown,
+  state: Pick<SidebarState, "componentTypes" | "connectionTypes"> & Partial<Pick<SidebarState, "connectionRules">>,
+  provider: Pick<IntegrationProvider, "rules" | "authModes" | "parseSource">
+): IntegrationSettings {
   const { rules } = provider;
   if (!input || typeof input !== "object") throw new IntegrationInputError("Die Zuordnung fehlt.");
   const raw = input as Record<string, unknown>;
-  const componentTypeIds = new Set(state.componentTypes.filter((type) => !type.isAbstract).map((type) => type.id));
-  const connectionTypeIds = new Set(state.connectionTypes.map((type) => type.id));
+  // Nur fachliche EAM-Typen – BPMN-Elemente (Ereignisse, Gateways, Pools …) kommen nie aus einer CMDB.
+  const componentTypeIds = new Set(state.componentTypes.filter(isMappableComponentType).map((type) => type.id));
+  const connectionTypeIds = new Set(state.connectionTypes.filter(isMappableConnectionType).map((type) => type.id));
 
   const list = (value: unknown, label: string): Record<string, unknown>[] => {
     if (!Array.isArray(value)) throw new IntegrationInputError(`${label} muss eine Liste sein.`);
@@ -42,6 +47,18 @@ export function parseSettings(input: unknown, state: Pick<SidebarState, "compone
     if (!connectionTypeIds.has(connectionTypeId)) throw new IntegrationInputError(`Für „${relationType}“ ist kein gültiger Verbindungstyp gewählt.`);
     if (relationMappings.some((other) => other.relationType === relationType)) throw new IntegrationInputError(`„${relationType}“ ist doppelt eingetragen.`);
     relationMappings.push({ relationType, connectionTypeId });
+  }
+  // Eine Beziehung muss zwischen den zugeordneten Typen laut Connection Rules überhaupt erlaubt sein – sonst wäre jede übernommene Beziehung fehlerhaft.
+  if (state.connectionRules) {
+    const mappedTypeIds = new Set(classMappings.map((mapping) => mapping.componentTypeId));
+    for (const mapping of relationMappings) {
+      const usable = state.connectionRules.some((rule) => rule.allowed && rule.connectionTypeId === mapping.connectionTypeId
+        && mappedTypeIds.has(rule.sourceComponentTypeId) && mappedTypeIds.has(rule.targetComponentTypeId));
+      if (!usable) {
+        const name = state.connectionTypes.find((type) => type.id === mapping.connectionTypeId)?.name ?? mapping.connectionTypeId;
+        throw new IntegrationInputError(`„${mapping.relationType}“ → „${name}“: Laut Connection Rules ist „${name}“ zwischen keinem der zugeordneten Komponententypen erlaubt.`);
+      }
+    }
   }
 
   // Eigenschaften müssen bei mindestens einem zugeordneten Komponententyp existieren.
@@ -91,6 +108,28 @@ export function readStoredSettings(value: unknown): IntegrationSettings {
     fieldMappings: Array.isArray(raw.fieldMappings) ? raw.fieldMappings : [],
     filter: typeof raw.filter === "string" ? raw.filter : "",
     maxItems: typeof raw.maxItems === "number" ? raw.maxItems : 1000,
+    ...(typeof raw.verifiedAt === "string" ? { verifiedAt: raw.verifiedAt } : {}),
     ...(raw.source && typeof raw.source === "object" ? { source: raw.source } : {})
   };
+}
+
+/**
+ * Was an einer gespeicherten Zuordnung nicht mehr zum Metamodell passt (z. B. weil ein Typ gelöscht wurde).
+ * Leere Liste = vollständig. Solange etwas fehlt, ruht der automatische Abgleich.
+ */
+export function mappingIssues(settings: IntegrationSettings, state: Pick<SidebarState, "componentTypes" | "connectionTypes">): string[] {
+  const componentTypes = new Map(state.componentTypes.map((type) => [type.id, type]));
+  const connectionTypeIds = new Set(state.connectionTypes.map((type) => type.id));
+  const issues: string[] = [];
+  for (const mapping of settings.classMappings) {
+    if (!componentTypes.has(mapping.componentTypeId)) issues.push(`„${mapping.className}“ verweist auf einen Komponententyp, den es nicht mehr gibt.`);
+  }
+  for (const mapping of settings.relationMappings) {
+    if (!connectionTypeIds.has(mapping.connectionTypeId)) issues.push(`„${mapping.relationType}“ verweist auf einen Verbindungstyp, den es nicht mehr gibt.`);
+  }
+  const keys = new Set(settings.classMappings.flatMap((mapping) => componentTypes.get(mapping.componentTypeId)?.customPropertyKeys ?? []));
+  for (const mapping of settings.fieldMappings) {
+    if (!keys.has(mapping.property)) issues.push(`Die Eigenschaft „${mapping.property}“ (aus „${mapping.field}“) gibt es bei keinem zugeordneten Komponententyp mehr.`);
+  }
+  return issues;
 }

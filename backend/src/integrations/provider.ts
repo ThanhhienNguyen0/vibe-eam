@@ -53,6 +53,8 @@ export interface IntegrationSettings {
   maxItems: number;
   /** Nur bei frei konfigurierbaren Quellen (REST/JSON). */
   source?: RestSourceConfig;
+  /** Zeitpunkt der letzten erfolgreichen Verbindung mit genau diesem Zugang (Test, Speichern oder Abgleich). Setzt nur der Server. */
+  verifiedAt?: string;
 }
 
 export interface SourceCredentials {
@@ -156,11 +158,17 @@ export function normalizeCloudOrigin(raw: unknown, environment: NodeJS.ProcessEn
   systemLabel: string;
 }): string {
   if (typeof raw !== "string" || !raw.trim()) throw new IntegrationInputError(`Bitte die Adresse der ${options.systemLabel}-Instanz angeben.`);
+  const trimmed = raw.trim();
+  // „firma.service-now.com“ ohne Schema: https:// ergänzen statt ablehnen.
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[^/:]+:\d+(\/|$)/.test(trimmed) ? trimmed : `https://${trimmed}`;
   let url: URL;
   try {
-    url = new URL(raw.trim());
+    url = new URL(withScheme);
   } catch {
     throw new IntegrationInputError("Die Adresse ist keine gültige URL.");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new IntegrationInputError(`Die Adresse muss mit https:// beginnen (z. B. ${options.example}).`);
   }
   const origin = url.origin.toLowerCase();
   const allowed = (environment[options.allowedOriginsVariable] ?? "").split(",").map((item) => item.trim().replace(/\/+$/, "").toLowerCase()).filter(Boolean);
@@ -185,6 +193,18 @@ export function findComponentType(state: Pick<SidebarState, "componentTypes">, .
     if (found) return found.id;
   }
   return undefined;
+}
+
+/**
+ * Nur fachliche EAM-Typen lassen sich aus einer CMDB befüllen – keine BPMN-Elemente (Ereignisse, Gateways, Pools …)
+ * und keine abstrakten Typen.
+ */
+export function isMappableComponentType(type: { isAbstract?: boolean; category?: string; layer?: string }): boolean {
+  return !type.isAbstract && type.category?.toUpperCase() !== "BPMN" && type.layer?.toUpperCase() !== "BPMN";
+}
+
+export function isMappableConnectionType(type: { category?: string }): boolean {
+  return type.category?.toUpperCase() !== "BPMN";
 }
 
 export function findConnectionType(state: Pick<SidebarState, "connectionTypes">, ...candidates: string[]): string | undefined {

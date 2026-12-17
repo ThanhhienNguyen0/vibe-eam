@@ -110,7 +110,7 @@ export class RestCmdbClient implements SourceClient {
     } catch (error) {
       if (error instanceof BlockedAddressError) throw new RestCmdbError(`${error.message} Eine CMDB im eigenen Netz muss der Betrieb ausdrücklich freigeben (REST_CMDB_ALLOWED_ORIGINS).`, 422);
       const timeout = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-      throw new RestCmdbError(timeout ? "Die CMDB antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "Die CMDB ist nicht erreichbar. Adresse und Netzwerk prüfen.", 504);
+      throw new RestCmdbError(timeout ? "Die CMDB antwortet nicht (Zeitüberschreitung nach 15 Sekunden)." : "Die CMDB ist nicht erreichbar. Adresse und Netzwerk prüfen.", timeout ? 504 : 502);
     }
     if (response.status === 401) throw new RestCmdbError("Die CMDB hat die Anmeldung abgelehnt. Zugangsdaten prüfen.");
     if (response.status === 403) throw new RestCmdbError(`Dem Konto fehlt das Leserecht auf ${context}.`);

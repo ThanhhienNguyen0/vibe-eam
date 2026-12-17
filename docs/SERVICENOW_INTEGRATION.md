@@ -57,8 +57,27 @@ Getestet am 16.12.2026 mit einer Entwickler-Instanz und deren Demo-Daten (Integr
    - Unterklassen sind automatisch enthalten: `cmdb_ci_server` liefert auch Linux- und Windows-Server. Die genaueste Zuordnung gewinnt.
 3. Optional einen **Filter** als Encoded Query setzen, z. B. `operational_status=1` (nur CIs im Betrieb).
 4. Optional die **Obergrenze** anpassen: Standard 1000, höchstens 5000 CIs. Für Beziehungen gilt eine feste Grenze von 10 000.
-5. Optional **Täglich automatisch abgleichen** einschalten.
+5. Optional **Täglich automatisch abgleichen** einschalten. Das geht erst, wenn die Verbindung mit diesem Zugang einmal funktioniert hat.
 6. **Einstellungen speichern** und anschließend **Vorschau laden** und **Übernehmen** klicken.
+
+Die Adresse darf auch ohne `https://` eingegeben werden (`firma.service-now.com`); das Schema wird ergänzt.
+
+### Status der Anbindung
+
+| Status | Bedeutung |
+|---|---|
+| Nicht eingerichtet | Noch kein Zugang gespeichert. |
+| Gespeichert, nicht geprüft | Gespeichert, aber die Verbindung hat mit diesem Zugang noch nie funktioniert (z. B. Instanz nicht erreichbar). Der Server prüft beim Speichern selbst; Test, Vorschau oder Abgleich holen die Prüfung nach. |
+| Zuordnung unvollständig | Ein zugeordneter Typ oder eine Eigenschaft fehlt im Metamodell. Vorschau und täglicher Abgleich ruhen, bis die Zuordnung korrigiert und gespeichert ist. |
+| Eingerichtet | Zugang funktioniert, Zuordnung vollständig. Nur dann ist der Punkt am Reiter grün. |
+
+### Was die Zuordnung zulässt
+
+- Nur Tabellen der CMDB-Hierarchie (`cmdb_ci…`). `sys_user` und andere Tabellen sind gesperrt, damit keine Personendaten ins EAM gelangen.
+- Nur fachliche EAM-Komponententypen, keine BPMN-Elemente (Ereignisse, Gateways, Pools, Aufgaben) und keine abstrakten Typen.
+- Ein Beziehungstyp lässt sich nur auf einen Verbindungstyp abbilden, den mindestens eine Connection Rule zwischen den zugeordneten Komponententypen erlaubt.
+- Ein Komponenten- oder Verbindungstyp, den eine Zuordnung verwendet, lässt sich nicht löschen (409 `TYPE_IN_USE`, die Meldung nennt die Zuordnung).
+- Jede Änderung der Einstellungen steht mit „vorher/nachher“ je Punkt im Protokoll (z. B. „ServiceNow-Einstellungen geändert (Obergrenze, Täglicher Abgleich)“).
 
 Den Abgleich darf jede Person mit dem Recht „Excel/CSV-Import ausführen“ starten, also z. B. auch Architekten. Zugang und Zuordnung ändern darf nur, wer „Integrationen verwalten“ hat (Admin oder eine eigene Rolle mit diesem Recht).
 
@@ -71,6 +90,8 @@ Den Abgleich darf jede Person mit dem Recht „Excel/CSV-Import ausführen“ st
 | `Depends on::Used by`, `Runs on::Runs`, `Hosted on::Hosts` | depends_on |
 
 Beziehungen, die das Metamodell nicht erlaubt, erscheinen in der Vorschau als Fehler. Sie lassen sich bewusst überspringen.
+
+Warum nicht „Server“, „Database“ und „runs on“? Im Standard-Metamodell gibt es für diese Typen keine Connection Rules mit Application. Jede übernommene Beziehung wäre damit regelwidrig. Wer sie nutzen will, legt zuerst passende Connection Rules an und ändert dann die Zuordnung.
 
 ### Felder → Eigenschaften
 
